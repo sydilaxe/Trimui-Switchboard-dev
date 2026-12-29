@@ -3,7 +3,9 @@ ZIG ?= python3 -m ziglang
 T := -target aarch64-linux-gnu.2.28
 SRC := src/main.c src/sb.c src/web.c vendor/brick_input.c vendor/brickio/midi.c vendor/brickio/gfx.c
 F := -O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-unused-result -Wno-missing-field-initializers -Wno-unused-parameter -Ivendor -Ivendor/brickio -Ivendor/third_party/SDL2-2.30.9-headers
-M := build/mux/Switchboard
+S := build/stage-$(shell date +%s)
+# (a fresh folder each time: nothing left from an earlier build gets in)
+M := $(S)/Switchboard
 package: build/switchboard
 	mkdir -p $(M)/glyph $(M)/profiles $(M)/patches $(M)/import $(M)/service
 	cp build/switchboard vendor/templates/mustardos/*.sh vendor/tools/sysinfo.sh $(M)/ && cp profiles/*.txt $(M)/profiles/ && cp glyph/switchboard.svg $(M)/glyph/
@@ -11,7 +13,7 @@ package: build/switchboard
 	cp -R presets/brick/patches presets/brick/service $(M)/
 	mkdir -p $(M)/templates && cp presets/README.md presets/*/*chart.md presets/*/*.txt $(M)/templates/
 	sed -i 's/^APP=.*/APP=switchboard/; s/^# ICON: .*/# ICON: switchboard/; s/^# GRID: .*/# GRID: Switchboard/' $(M)/launch.sh $(M)/mux_launch.sh
-	chmod +x $(M)/*.sh $(M)/switchboard && cd build/mux && zip -qr -FS ../Switchboard-mustardos.muxapp Switchboard
+	chmod +x $(M)/*.sh $(M)/switchboard && cd $(S) && zip -qr -FS ../Switchboard-mustardos.muxapp Switchboard
 build/switchboard: $(SRC) src/sb.h
 	mkdir -p build/sdl && python3 vendor/tools/mksdlstub.py build/sdl/stub.c $(SRC)
 	$(ZIG) cc $(T) -shared -Wl,-soname,libSDL2-2.0.so.0 -o build/sdl/libSDL2-2.0.so.0 build/sdl/stub.c
