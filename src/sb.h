@@ -35,6 +35,12 @@ int sb_patch_starts(const SbProfile *, const uint8_t *msg, int n);
 int sb_profile_parse(SbProfile *, const char *text, char *err, int nerr);
 
 typedef struct { char name[40]; int here; SbRole role; int profile; } SbPort;   /* profile -1: none */
+/* effects on a route (sb_fx.c): up to three, one after the other */
+#define SB_FXS 3
+#define SB_FXP 6
+#define SB_SCALES 12
+enum { SB_FX_NONE, SB_FX_CHORD, SB_FX_SCALE, SB_FX_ARP, SB_FX_DELAY, SB_FX_LFO, SB_FX_CHANCE, SB_FX_COUNT };
+typedef struct { uint8_t type, nlearn; int8_t learn[6]; int16_t p[SB_FXP]; } SbFx;
 typedef struct {
     uint8_t on, types; uint16_t chans;    /* bit n: channel n+1 */
     int8_t src, dst, chan, transpose;     /* chan -1: as it came */
@@ -42,6 +48,7 @@ typedef struct {
     int16_t from, to;                     /* shaping: controller `from` becomes `to`; -1 off */
     int8_t curve; uint8_t min, max;       /* -100..100 (soft .. hard), and the range it is fitted to */
     uint8_t looped;                       /* turned off by the loop guard: say so */
+    SbFx fx[SB_FXS];
 } SbRoute;
 typedef struct { int8_t port; int8_t chan; int16_t bank, pc; char patch[64]; } SbSend;  /* patch: a file in patches/, or "" */
 typedef struct { char name[24]; int8_t trig_port, trig_chan; int16_t trig_pc; uint8_t bar; uint64_t routes; int nsend; SbSend send[SB_SENDS]; } SbSong;
@@ -62,12 +69,27 @@ typedef struct {
     struct { uint32_t h; int n; uint64_t t; } echo[SB_ROUTES][8];
     uint64_t ck_t[SB_ROUTES]; int ck_n[SB_ROUTES];
     int tick; int running;
+    int bpm;                               /* for the effects, while no clock comes in; 0: 120 */
+    uint8_t down[SB_PORTS][128];           /* the keys down at each port */
+    struct SbFxClock *fc; struct SbFxState *fs[SB_ROUTES];
 } Sb;
 void sb_init(Sb *, SbEmit, void *ud);
+void sb_done(Sb *);                                         /* what it allocated, given back */
 int  sb_port(Sb *, const char *name);                       /* its slot, made if new; -1 full */
 int  sb_route_add(Sb *, int src, int dst);                  /* everything but SysEx; -1 full */
 void sb_route_flush(Sb *, int r);                           /* its held notes let go: before any change to it */
 void sb_route_remove(Sb *, int r);
+int  sb_fx_on(const SbRoute *);                             /* has it any effect? */
+void sb_fx_type(Sb *, int r, int slot, int type);           /* put one in, at its usual settings; the route's notes are let go */
+int  sb_fx_ready(Sb *, int r);                              /* after setting fx by hand */
+void sb_fx_run(Sb *, uint64_t t_ns);                        /* about every millisecond, and it is called on each clock */
+void sb_fx_tempo(Sb *, int bpm, uint64_t t_ns);
+int  sb_fx_external(const Sb *);                            /* following a clock now? */
+int  sb_fx_learn(Sb *, int r, int slot);  int sb_fx_can_learn(const SbFx *, int param);
+const char *sb_fx_name(int type), *sb_fx_param(int type, int i); int sb_fx_params(int type), sb_fx_clamp(int type, int i, int v);
+void sb_fx_text(const SbFx *, int param, char *out, int n);
+/* for sb.c */
+int  sb_fx_clock(Sb *, int port, uint64_t t); void sb_fx_transport(Sb *, int status), sb_fx_note(Sb *, int r, int on, int ch, int k, int vel, uint64_t t), sb_fx_flush(Sb *, int r), sb_fx_gone(Sb *, int r);
 void sb_in(Sb *, int port, const uint8_t *msg, int n, uint64_t t_ns);   /* one whole message */
 void sb_panic(Sb *);
 void sb_song_go(Sb *, int song);                            /* now */

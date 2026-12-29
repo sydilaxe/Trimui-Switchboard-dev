@@ -34,11 +34,11 @@ static void note_off(Sb *s, int r, int c, int k, int vel)
     uint8_t *h = &s->held[dst][oc][o];
     if (*h && --*h == 0) { uint8_t m[3] = {0x80 | oc, o, vel}; put(s, dst, m, 3); }     /* the last route holding it */
 }
-void sb_route_flush(Sb *s, int r) { for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) note_off(s, r, c, k, 64); }
+void sb_route_flush(Sb *s, int r) { sb_fx_flush(s, r); for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) note_off(s, r, c, k, 64); }
 void sb_route_remove(Sb *s, int r)
 {
     if (r < 0 || r >= s->nroute) return;
-    sb_route_flush(s, r);
+    sb_route_flush(s, r); sb_fx_gone(s, r);
     int n = s->nroute - r - 1;
     memmove(&s->route[r], &s->route[r + 1], n * sizeof s->route[0]); memmove(s->out[r], s->out[r + 1], n * sizeof s->out[0]);
     memmove(s->och[r], s->och[r + 1], n * sizeof s->och[0]); memmove(s->echo[r], s->echo[r + 1], n * sizeof s->echo[0]);
@@ -109,7 +109,8 @@ static int circling(Sb *s, int r, const uint8_t *b, int n, uint64_t t)
 static void through(Sb *s, int r, const uint8_t *b, int n, uint64_t t)
 {
     SbRoute *q = &s->route[r]; int hi = b[0] & 0xf0, c = b[0] & 15;
-    if (hi == 0x80 || (hi == 0x90 && b[2] == 0)) { note_off(s, r, c, b[1], hi == 0x80 ? b[2] : 64); return; }   /* whatever has changed since */
+    int fx = hi < 0xb0 && sb_fx_on(q);
+    if (hi == 0x80 || (hi == 0x90 && b[2] == 0)) { if (fx) { int k = b[1] + q->transpose; if (k >= 0 && k < 128) sb_fx_note(s, r, 0, c, k, 64, t); return; } note_off(s, r, c, b[1], hi == 0x80 ? b[2] : 64); return; }   /* whatever has changed since */
     if (!q->on) return;
     if (b[0] >= 0xf0) {
         int ty = b[0] == 0xf0 ? SB_SYSEX : SB_CLOCK;
@@ -126,6 +127,7 @@ static void through(Sb *s, int r, const uint8_t *b, int n, uint64_t t)
     if (hi == 0x90 || hi == 0xa0) {
         int k = b[1] + q->transpose;
         if (b[1] < q->lo || b[1] > q->hi || k < 0 || k > 127) return;
+        if (fx) { if (hi == 0x90) sb_fx_note(s, r, 1, c, k, b[2], t); return; }       /* (a key's own pressure has no one note to go to) */
         if (hi == 0xa0) { uint8_t m[3] = {0xa0 | oc, k, b[2]}; put(s, q->dst, m, 3); return; }
         note_off(s, r, c, b[1], 64);
         s->out[r][c][b[1]] = 1 + k; s->och[r][c][b[1]] = oc; s->held[q->dst][oc][k]++;
@@ -157,22 +159,25 @@ void sb_song_go(Sb *s, int n)
 void sb_in(Sb *s, int port, const uint8_t *b, int n, uint64_t t)
 {
     if (n < 1 || port < 0 || port >= s->nport) return;
+    int hi = b[0] & 0xf0, lead = 1; if ((hi == 0x90 || hi == 0x80) && n > 2) s->down[port][b[1]] = hi == 0x90 && b[2];
+    if (b[0] == 0xfa || b[0] == 0xfb || b[0] == 0xfc) sb_fx_transport(s, b[0]); else if (b[0] == 0xf8) lead = sb_fx_clock(s, port, t);
     if (b[0] == 0xfa) s->tick = 0, s->running = 1;
     else if (b[0] == 0xfb) s->running = 1;
     else if (b[0] == 0xfc) s->running = 0;
     else if (b[0] == 0xf2 && n == 3) s->tick = (b[1] | b[2] << 7) * 6;
-    else if (b[0] == 0xf8 && s->running) { if (s->next_song >= 0 && s->tick % 96 == 0) sb_song_go(s, s->next_song); s->tick++; }
+    else if (b[0] == 0xf8 && s->running && lead) { if (s->next_song >= 0 && s->tick % 96 == 0) sb_song_go(s, s->next_song); s->tick++; }
     if ((b[0] & 0xf0) == 0xc0)
         for (int i = 0; i < s->nsong; i++) { SbSong *g = &s->song[i];
             if (g->trig_pc == b[1] && g->trig_port == port && (g->trig_chan < 0 || g->trig_chan == (b[0] & 15))) {
                 if (g->bar && s->running) s->next_song = i; else sb_song_go(s, i);
                 return; } }                    /* a song's own program change goes no further */
     for (int r = 0; r < s->nroute; r++) if (s->route[r].src == port) through(s, r, b, n, t);
+    if (b[0] == 0xf8 && lead) sb_fx_run(s, t);      /* on the tick, not up to a millisecond after */
 }
 void sb_panic(Sb *s)
 {
     for (int r = 0; r < s->nroute; r++) sb_route_flush(s, r);
-    memset(s->held, 0, sizeof s->held);
+    memset(s->held, 0, sizeof s->held); memset(s->down, 0, sizeof s->down);
     for (int p = 0; p < s->nport; p++) if (s->port[p].here) for (int c = 0; c < 16; c++) {
         uint8_t m[4][3] = {{0xb0 | c, 64, 0}, {0xb0 | c, 123, 0}, {0xb0 | c, 120, 0}, {0xe0 | c, 0, 64}};
         for (int i = 0; i < 4; i++) put(s, p, m[i], 3); }
@@ -273,7 +278,9 @@ int sb_save(const Sb *s, char *o, int max)
     int n = snprintf(o, max, "switchboard\t1\n");
 #define P(...) do { if (n < max) n += snprintf(o + n, max - n, __VA_ARGS__); } while (0)
     for (int i = 0; i < s->nport; i++) P("port\t%s\t%d\t%s\n", s->port[i].name, s->port[i].role, s->port[i].profile >= 0 ? s->prof[s->port[i].profile].name : "-");
-    for (int i = 0; i < s->nroute; i++) { const SbRoute *r = &s->route[i]; P("route\t%s\t%s\t%d %d %d %d %d %d %d %d %d %d %d %d\n", s->port[r->src].name, s->port[r->dst].name, r->on, r->types, r->chans, r->chan, r->transpose, r->lo, r->hi, r->from, r->to, r->curve, r->min, r->max); }
+    for (int i = 0; i < s->nroute; i++) { const SbRoute *r = &s->route[i]; P("route\t%s\t%s\t%d %d %d %d %d %d %d %d %d %d %d %d\n", s->port[r->src].name, s->port[r->dst].name, r->on, r->types, r->chans, r->chan, r->transpose, r->lo, r->hi, r->from, r->to, r->curve, r->min, r->max);
+        for (int k = 0; k < SB_FXS; k++) { const SbFx *f = &r->fx[k]; if (!f->type) continue; P("fx\t%d\t%s\t%d %d %d %d %d %d %d", k, sb_fx_name(f->type), f->p[0], f->p[1], f->p[2], f->p[3], f->p[4], f->p[5], f->nlearn); for (int j = 0; j < f->nlearn; j++) P(" %d", f->learn[j]); P("\n"); } }
+    if (s->bpm) P("tempo\t%d\t-\t-\n", s->bpm);
     for (int i = 0; i < s->nsong; i++) { const SbSong *g = &s->song[i]; P("song\t%s\t%s\t%d %d %d %llu\n", g->name, s->port[g->trig_port].name, g->trig_chan, g->trig_pc, g->bar, (unsigned long long)g->routes);
         for (int k = 0; k < g->nsend; k++) P("send\t%s\t%d %d %d\t%s\n", s->port[g->send[k].port].name, g->send[k].chan, g->send[k].bank, g->send[k].pc, g->send[k].patch[0] ? g->send[k].patch : "-"); }
 #undef P
@@ -291,6 +298,11 @@ void sb_load(Sb *s, const char *t)
             SbRoute *q = &s->route[r];
             q->on = !!v[0]; q->types = v[1] & SB_ALL; q->chans = v[2]; q->chan = v[3] >= 0 && v[3] < 16 ? v[3] : -1; q->transpose = v[4] < -60 ? -60 : v[4] > 60 ? 60 : v[4]; q->lo = v[5] & 127; q->hi = v[6] & 127;
             q->from = v[7] >= -1 && v[7] <= 129 ? v[7] : -1; q->to = v[8] >= 0 && v[8] <= 129 ? v[8] : -1; if (q->to < 0) q->from = -1; q->curve = v[9] < -100 ? -100 : v[9] > 100 ? 100 : v[9]; q->min = v[10] & 127; q->max = v[11] & 127; }
+        else if (k == 4 && !strcmp(f[0], "fx") && s->nroute) { int slot = atoi(f[1]), ty = 1, v[13] = {0}; if (slot < 0 || slot >= SB_FXS) continue; for (; ty < SB_FX_COUNT; ty++) if (!strcmp(f[2], sb_fx_name(ty))) break; if (ty == SB_FX_COUNT) continue;
+            char *e = f[3]; int got = 0; for (; got < 13; got++) { char *x; long y = strtol(e, &x, 10); if (x == e) break; v[got] = y < -999 ? -999 : y > 999 ? 999 : y; e = x; }
+            SbFx *q = &s->route[s->nroute - 1].fx[slot]; memset(q, 0, sizeof *q); q->type = ty; for (int j = 0; j < sb_fx_params(ty); j++) q->p[j] = sb_fx_clamp(ty, j, v[j]); q->nlearn = v[6] < 0 ? 0 : v[6] > 5 ? 5 : v[6]; for (int j = 0; j < q->nlearn; j++) q->learn[j] = v[7 + j] < 0 ? 0 : v[7 + j] > 60 ? 60 : v[7 + j];
+            if (!sb_fx_ready(s, s->nroute - 1)) q->type = 0; }
+        else if (k == 4 && !strcmp(f[0], "tempo")) { int b = atoi(f[1]); s->bpm = b < 20 ? 0 : b > 300 ? 300 : b; }
         else if (k == 4 && !strcmp(f[0], "song") && s->nsong < SB_SONGS) { SbSong g = {0}; int c, pc, bar; unsigned long long m; if (sscanf(f[3], "%d %d %d %llu", &c, &pc, &bar, &m) != 4) continue;
             snprintf(g.name, sizeof g.name, "%s", f[1]); g.trig_port = sb_port(s, f[2]); if (g.trig_port < 0) continue;
             g.trig_chan = c >= 0 && c < 16 ? c : -1; g.trig_pc = pc & 127; g.bar = !!bar; g.routes = m; s->song[s->nsong++] = g; }

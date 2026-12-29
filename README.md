@@ -1,9 +1,9 @@
-# Switchboard 0.2
+# Switchboard 0.3
 Manages MIDI devices from a TrimUI Brick, Hammer or Brick Pro on MustardOS: routes, patches, songs, device settings and service files. **Not yet run on a Brick or with a real synth.**
 
 | Page (L1 / R1) | |
 |---|---|
-| **ROUTES** | A grid, every connected port down the side and along the top: A joins two, X opens the details (a hollow square has some), B shows the same as a list. Any port to any other: message types, channel, transpose, split, and shaping (breath as aftertouch to CC 11, say). A route that goes in a circle turns itself off |
+| **ROUTES** | A grid, every connected port down the side and along the top: A joins two, X opens the details (a hollow square has some), Y opens its effects, B shows the same as a list. Any port to any other: message types, channel, transpose, split, and shaping (breath as aftertouch to CC 11, say). A route that goes in a circle turns itself off |
 | **PATCHES** | Send, catch from a synth, add to a song. `import/` is read at start |
 | **SONGS** | Set routes, send a program change, press X: that program change now brings this back, on the bar or at once, with its patches |
 | **PORTS** | What is on each port (its profile). X: the device's own settings (SELECT there saves them as a setup). Y: let a computer on the same Wi-Fi in |
@@ -13,6 +13,19 @@ Manages MIDI devices from a TrimUI Brick, Hammer or Brick Pro on MustardOS: rout
 **Computer.** Either open `Switchboard Editor.html` in Chrome or Edge and choose the Switchboard folder on the SD card, or press Y on PORTS and open the address shown. Over Wi-Fi, MIDI goes out of the Brick. It asks for the code on the Brick's screen. The connection is not encrypted: use it on your own network.
 
 **On a Mac without the Brick.** Open the same page in Chrome or Edge, press *SysEx files* and *Connect MIDI*: play, record and save any .syx file for any device. Files are read, never changed, and the folder can be opened again next time. Safari has no Web MIDI.
+
+**Effects on a route.** Up to three, one after the other, in any order:
+
+| | |
+|---|---|
+| **chord** | One key plays a chord: a fixed one, one built in a key and scale, or one you hold and it learns. Voicing, strum |
+| **scale** | Keeps notes in a scale (moves the others, or leaves them out), with a harmony so many scale steps away |
+| **arpeggio** | Order, rate, octaves, length, swing, latch |
+| **delay** | Echoes in time: repeats, fade, each one higher or lower |
+| **LFO** | Moves a CC, pressure or bend in time, also on synths that take it as SysEx |
+| **chance** | Drops notes, varies velocity and timing, jumps octaves |
+
+They follow the first MIDI clock that comes in, with the bar from Start, or else *Tempo for effects*. Settings turn as it plays. They work on one-channel notes: leave them off for MPE. Ideas from [MIDIpal](https://github.com/pichenettes/midipal) by Emilie Gillet.
 
 **RK-006.** Its settings page sets every output (MIDI, clock, run-stop, gate, trigger or CV; pulses per beat; shift in ms), soft thru, routing, note sharing and control numbers. SELECT saves the whole setup as a patch, so a song can send it; the last lines load its own presets or keep the present state in one of its two user presets. CV isn't offered on outputs 5, 7 and 10, which can't do it. Written from Retrokits' manual for firmware 2.2.
 
