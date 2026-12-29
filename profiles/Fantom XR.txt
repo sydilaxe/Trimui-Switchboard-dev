@@ -1,0 +1,14 @@
+# Roland Fantom XR: keeps and sends patches. Not tried on one yet. Knob lines can be added with #SB SYSEX.
+VERSION 1
+TRACKNAME Fantom XR
+TYPE NULL
+#SB ROLE SYNTH
+#SB MATCH fantom
+#SB PATCH F0 41 xx 00 6B 12 1F 00 00 00
+#SB NAMEAT 10 12
+[CC]
+1 Mod wheel
+7 Volume
+10 Pan
+11 Expression
+[/CC]

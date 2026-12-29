@@ -1,0 +1,22 @@
+# Kawai K3m. Works on the Hapax as it is; the #SB lines are Switchboard's, and the Hapax skips them as comments.
+# On the synth: master parameter 44 at 5, so it takes SysEx.
+VERSION 1
+TRACKNAME K3m
+TYPE POLY
+OUTPORT NULL
+OUTCHAN NULL
+INPORT NULL
+INCHAN NULL
+MAXRATE NULL
+#SB ROLE SYNTH
+#SB SYSEX 74 0 99 Cutoff = F0 40 0n 10 00 01 0A hh ll F7
+#SB SYSEX 73 0 31 Attack = F0 40 0n 10 00 01 14 hh ll F7
+[CC]
+1 Mod wheel
+5 Porta time
+7 Volume
+64 Sustain
+65 Porta on
+73 Attack
+74 Cutoff
+[/CC]

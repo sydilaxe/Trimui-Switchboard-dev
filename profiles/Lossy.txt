@@ -1,0 +1,54 @@
+# Lossy. Made from the pencilresearch/midi database (midi.guide), CC BY-SA 4.0; this file is under the same licence.
+VERSION 1
+TRACKNAME Lossy
+TYPE NULL
+OUTPORT NULL
+OUTCHAN NULL
+INPORT NULL
+INCHAN NULL
+MAXRATE NULL
+#SB ROLE PEDAL
+[CC]
+14 Filter
+15 Global
+16 Reverb
+17 Freq
+18 Speed
+19 Loss
+20 Ramp speed
+102 Bypass
+103 Freeze slushie
+104 Alt menu
+105 Freeze solid
+106 Gate
+21 Filter slope
+22 Packet mode
+23 Loss mode
+24 Gate
+25 Freezer
+26 Verb decay
+27 Limiter threshold
+28 Auto gain
+29 Loss gain
+33 Weighting
+61 Filter
+62 Frequency
+63 Speed
+64 Loss
+65 Verb
+66 Bounce
+67 Sweep
+68 Polarity
+71 Miso
+72 Spread
+73 Trails
+74 Latch
+75 Pre post
+76 Slow
+77 Invert
+78 All wet
+52 Ramp bounce
+57 Dry kill
+100 Expression
+111 Preset save
+[/CC]

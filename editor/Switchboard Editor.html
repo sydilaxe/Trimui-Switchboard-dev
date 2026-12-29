@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Switchboard Editor</title>
+<style>
+:root{--bg:#14171a;--panel:#20262b;--line:#36414a;--ink:#e8e6df;--dim:#9aa3a8;--acc:#f2a33a;--good:#5fc48f;--bad:#e8604c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;height:100vh;display:grid;grid-template:auto 1fr auto/250px 1fr 330px}
+button,select,input,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px 10px}button{cursor:pointer}button:hover{border-color:var(--acc)}button.p{background:var(--acc);color:#14171a;border-color:var(--acc);font-weight:600}button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+header{grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}h1{font-size:17px;margin:0 12px 0 0}label{color:var(--dim);display:flex;gap:6px;align-items:center}select{max-width:190px}
+section{overflow:auto;padding:14px 16px;border-right:1px solid var(--line)}h2{font-size:14px;margin:0 0 10px;color:var(--dim);font-weight:600}
+.it{display:block;width:100%;text-align:left;border-color:transparent;background:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.it.on{background:var(--panel);border-color:var(--line);box-shadow:inset 3px 0 var(--acc)}.it small{color:var(--dim)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.bar input{flex:1;min-width:110px}
+#ctl{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 22px}.k{display:grid;grid-template-columns:1fr auto;gap:0 8px}.k span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.k output{color:var(--dim);font-variant-numeric:tabular-nums}.k.set output{color:var(--acc)}.k output small{color:var(--dim)}.svc small{color:var(--bad)}.k input{grid-column:1/-1;width:100%;padding:0;accent-color:var(--acc)}
+.pt{display:flex;gap:4px}.pt .it{flex:1}.pt button:not(.it){padding:4px 8px;display:none}.pt:hover button:not(.it),.pt:focus-within button:not(.it){display:block}
+textarea{width:100%;height:calc(100% - 60px);font:13px/1.5 ui-monospace,monospace;resize:none}footer{grid-column:1/-1;padding:9px 16px;border-top:1px solid var(--line);color:var(--dim);min-height:40px}footer.bad{color:var(--bad)}footer.good{color:var(--good)}.empty{color:var(--dim);max-width:52ch}
+@media(max-width:900px){body{display:block;height:auto}section{border:0;border-top:1px solid var(--line);max-height:none}}
+</style></head><body>
+<header><h1>Switchboard Editor</h1><button id="open" class="p">Open Switchboard folder</button><button id="midi">Connect MIDI</button>
+<label>Out <select id="out"><option value="">none</option></select></label><label>In <select id="in"><option value="">none</option></select></label><label>Channel <select id="ch"></select></label></header>
+<section><h2>Synths</h2><div class="bar"><button id="unit">Second unit</button><button id="newdef">New synth</button></div><div id="devs"></div></section>
+<section id="mid"><div class="bar"><input id="find" placeholder="Find a control" aria-label="Find a control"><button id="snap">Save knobs</button><button id="sendall">Send all set</button><button id="nudge">Vary a little</button><button id="sett" hidden>Device settings</button><button id="def">Edit definition</button></div><div id="ctl"></div></section>
+<section style="border:0"><h2>Patches and service files</h2><div class="bar"><input id="pfind" placeholder="Find a patch" aria-label="Find a patch"><button id="catch">Catch from synth</button><button id="imp">Import patches</button><button id="svc">Add service files</button><input id="sfile" type="file" multiple accept=".syx" hidden><input id="file" type="file" multiple accept=".syx,.mid,.snp" hidden></div><div id="pats"></div></section>
+<footer id="say" role="status">Open the Switchboard folder on the Brick's SD card (MUOS/application/Switchboard), or a copy of it. Needs Chrome or Edge.</footer>
+<script>
+"use strict";
+const $=i=>document.getElementById(i),hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+let root=null,defs=[],units=[],cur=null,pats=[],midi=null,cap=null,editing=false;
+function say(t,k=''){$('say').textContent=t;$('say').className=k}
+/* ---- definitions: a Hapax instrument definition, and "#SB" lines (as sb.c reads them) */
+function tpl(s){const o=[];for(const t of s.trim().split(/[\s,]+/)){const l=t.toLowerCase();if(['hh','ll','vv','mm','<<','ck','pp'].includes(l))o.push(l);else if(/^[0-7]n$/.test(l))o.push('n'+l[0]);else if(/^[0-9a-f]{2}$/.test(l)&&(parseInt(l,16)<128||l==='f0'||l==='f7'))o.push(parseInt(l,16));else return null}return o[0]===0xf0&&o.at(-1)===0xf7&&o.length>2&&o.length<=24?o:null}
+function parse(text){const d={name:'',chan:-1,role:'',maps:[],sets:[],wr:null,rd:null,gap:60,nameAt:null,pat:null,req:null,range:{},err:[],text,ok:false};let sec='';
+ text.replace(/^\ufeff/,'').split(/\r\n|\r|\n/).forEach((ln,i)=>{let s=ln.trim(),m;const bad=()=>d.err.push(i+1);
+  if(s.startsWith('#SB ')){s=s.slice(4).trim();const k=s.split(/\s+/,1)[0],v=s.slice(k.length).trim();
+   if(k==='SYSEX'){m=v.match(/^(\d+)\s+(\d+)\s+(\d+)\s*(.*?)\s*=\s*(.+)$/);const t=m&&tpl(m[5]);if(!t||+m[1]>127)return bad();d.maps.push({kind:2,a:+m[1],lo:+m[2],hi:+m[3],name:m[4],tpl:t})}
+   else if(k==='GAP')d.gap=+v||60;else if(k==='ROLE')d.role=v;else if(k==='MATCH');else if(k==='NAMEAT'){m=v.match(/^(\d+)\s+(\d+)$/);m?d.nameAt=[+m[1],+m[2]]:bad()}
+   else if(k==='PATCH')d.pat=v.split(/\s+/).map(x=>/^xx$/i.test(x)?-1:parseInt(x,16));else if(k==='REQUEST')(d.req=tpl(v))||bad();else if(k==='WRITE'||k==='READ')(d[k==='WRITE'?'wr':'rd']=tpl(v))||bad();else if(k==='SETTING'){m=v.match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);m?d.sets.push({kind:3,a:+m[1],lo:+m[2],hi:+m[3],def:+m[4],name:m[5],d}):bad()}else if(k==='RANGE'){m=v.match(/^(\d+:\d+)\s+(\d+)\s+(\d+)$/);m?d.range[m[1]]=[+m[2],+m[3]]:bad()}else bad();return}
+  s=s.replace(/#.*/,'').trim();if(!s)return;if(s[0]==='['){sec=s[1]==='/'?'':s.slice(1).replace(/\].*/,'');return}
+  if(!sec){const [k]=s.split(/\s+/),v=s.slice(k.length).trim();if(k==='VERSION')d.ok=true;if(k==='TRACKNAME'&&v!=='NULL')d.name=v;if(k==='OUTCHAN'&&+v>=1&&+v<=16)d.chan=v-1;return}
+  if(sec==='CC'&&(m=s.match(/^(\d+)(?::(?:DEFAULT=)?(\d+))?\s*(.*)$/))&&+m[1]<128)d.maps.push({kind:0,a:+m[1],lo:0,hi:127,def:m[2]===undefined?null:+m[2],name:m[3]});
+  if(sec==='NRPN'&&(m=s.match(/^(\d+):(\d+):(\d+)(?::(?:DEFAULT=)?(\d+))?\s*(.*)$/)))d.maps.push({kind:1,a:+m[1],b:+m[2],wide:+m[3]===14,lo:0,hi:+m[3]===14?16383:127,def:m[4]===undefined?null:+m[4],name:m[5]})});
+ for(const m of d.maps)if(m.kind===1&&d.range[m.a+':'+m.b])[m.lo,m.hi]=d.range[m.a+':'+m.b];
+ const sx=new Set(d.maps.filter(m=>m.kind===2).map(m=>m.a));d.maps=d.maps.filter(m=>m.kind!==0||!sx.has(m.a));   /* the synth wants SysEx for these */
+ return d}
+function bytes(m,v,c){if(m.kind===0)return[0xb0|c,m.a,v];if(m.kind===1){const w=m.wide;return[0xb0|c,99,m.a,0xb0|c,98,m.b,0xb0|c,6,w?v>>7:0,0xb0|c,38,v&127]}
+ const o=[];let sum=0;for(const t of m.kind===3?(v<0?m.d.rd:m.d.wr):m.tpl){if(t==='pp'){o.push(m.a);continue}if(t==='<<'){sum=0;continue}if(t==='ck'){o.push((128-sum%128)%128);continue}const b=t==='hh'?v>>4&15:t==='ll'?v&15:t==='vv'?v&127:t==='mm'?v>>7&127:typeof t==='string'?(+t[1]<<4|c):t;o.push(b);sum+=b}return o}
+function heardSetting(d,b){if(!d.wr||b.length!==d.wr.length)return null;let id=-1,v=0;for(let i=0;i<b.length;i++){const t=d.wr[i];if(i<4&&typeof t==='number'&&t!==b[i])return null;if(t==='pp')id=b[i];else if(t==='mm')v|=b[i]<<7;else if(t==='vv')v|=b[i]}return{m:d.sets.find(x=>x.a===id),v}}
+function messages(b){const o=[];for(let i=0;i<b.length;){if((b[i]&0xf0)===0xb0&&i+2<b.length&&b[i+1]<128&&b[i+2]<128){o.push(b.slice(i,i+3));i+=3;continue}if(b[i]!==0xf0){i++;continue}let e=i+1;while(e<b.length&&b[e]<128)e++;if(b[e]!==0xf7){i=e;continue}o.push(b.slice(i,e+1));i=e+1}return o}
+/* ---- MIDI */
+const wait=t=>new Promise(r=>setTimeout(r,t));let busy=Promise.resolve();
+const outp=()=>midi&&midi.outputs.get($('out').value);
+function send(b){const o=outp();if(!o)return false;for(const m of messages(Uint8Array.from(b)))o.send(m);return true}
+function sendFile(b,gap){return busy=busy.then(async()=>{const o=outp();if(!o)return say('Choose a MIDI output first','bad');for(const m of messages(b)){o.send(m);await wait(m[0]===0xf0?gap+m.length*.35:2)}say('Sent','good')}).catch(e=>say('Sending stopped: '+e.message,'bad'))}
+function ports(){for(const[id,l]of[['out',midi.outputs],['in',midi.inputs]]){const s=$(id),v=s.value;s.replaceChildren(new Option('none',''),...[...l.values()].map(p=>new Option(p.name,p.id)));s.value=[...l.values()].some(p=>p.id===v)?v:''}listen()}
+function listen(){for(const p of midi.inputs.values())p.onmidimessage=p.id===$('in').value?got:null}
+function got(e){const b=e.data;if(cur&&b[0]===0xf0&&settings){const h=heardSetting(cur.def,b);if(h?.m){cur.val.set(h.m,h.v);paint(h.m);return}}if(cap){if(b[0]===0xf0||cap.part){cap.part=b.at(-1)!==0xf7;cap.b.push(...b);cap.t=Date.now()}return}
+ if((b[0]&0xf0)===0xb0&&cur&&!editing&&(b[0]&15)===cur.chan){const m=cur.def.maps.find(m=>m.kind===0&&m.a===b[1]);if(m){cur.val.set(m,b[2]);paint(m)}}}
+$('midi').onclick=async()=>{if(!navigator.requestMIDIAccess)return say('This browser has no MIDI. Use Chrome or Edge.','bad');try{midi=await navigator.requestMIDIAccess({sysex:true});midi.onstatechange=ports;ports();say(midi.outputs.size?'MIDI connected. Choose an output.':'MIDI is on, but no device is connected.',midi.outputs.size?'good':'')}catch(e){say('MIDI was not allowed: '+e.message,'bad')}};
+$('in').onchange=listen;for(let i=1;i<17;i++)$('ch').add(new Option(i,i-1));$('ch').onchange=()=>{if(cur)cur.chan=+$('ch').value};$('out').onchange=()=>{if(cur)cur.out=$('out').value};
+/* ---- over Wi-Fi: the Brick served this page, so its files and its MIDI ports stand in for the computer's */
+const remote=location.protocol==='http:';let code='';
+const call=(m,u,b)=>fetch(u,{method:m,body:b,headers:{'X-Code':code}});
+async function need(m,u,b){const r=await call(m,u,b);if(!r.ok)throw Error(r.status===401?'the code is wrong':await r.text());return r}
+const enc=p=>p.split('/').map(encodeURIComponent).join('/');
+class HDir{constructor(p=''){this.p=p;this.kind='directory'}at(n){return this.p?this.p+'/'+n:n}async getDirectoryHandle(n){return new HDir(this.at(n))}
+ async*entries(){for(const[n,d]of await(await need('GET','/api/ls/'+enc(this.p))).json())yield[n,d?new HDir(this.at(n)):new HFile(this.at(n))]}
+ async getFileHandle(n,o){if(!o?.create){let f=false;for await(const[x,h]of this.entries())if(x===n&&h.kind==='file')f=true;if(!f)throw Error('not there')}return new HFile(this.at(n))}async removeEntry(n){await need('DELETE','/f/'+enc(this.at(n)))}}
+class HFile{constructor(p){this.p=p;this.kind='file'}async getFile(){return(await need('GET','/f/'+enc(this.p))).blob()}async createWritable(){let b=null;return{write:async x=>{b=x},close:async()=>{await need('PUT','/f/'+enc(this.p),b)}}}}
+async function join(){for(;;){const c=prompt(code?'That code is wrong. The code on the Brick\'s PORTS page:':'The code on the Brick\'s PORTS page:');if(c===null)return say('Press Connect to enter the code.');code=c.trim();const r=await call('GET','/api/ports');if(r.ok)break}
+ const q=new Map;let going=false;const flush=async()=>{if(going)return;going=true;while(q.size){const[id,b]=q.entries().next().value;q.delete(id);try{const r=await call('POST','/api/send?port='+id,Uint8Array.from(b));if(!r.ok)say(await r.text(),'bad')}catch{say('Lost the Brick. Is it still on this Wi-Fi?','bad')}}going=false};
+ const put=(id,m)=>{let b=q.get(id)||[];if(m[0]>=0xb0&&m[0]<0xc0&&m[1]!==6&&m[1]!==38&&m[1]<98)for(let i=0;i+2<b.length;i+=3)if(b[i]===m[0]&&b[i+1]===m[1]&&b.length%3===0&&b.every((x,j)=>j%3||(x&0xf0)===0xb0)){b.splice(i,3);break}b.push(...m);q.set(id,b);flush()};
+ midi={outputs:new Map,inputs:new Map};const sync=async()=>{const l=await(await need('GET','/api/ports')).json(),k=l.map(p=>p.id+p.name).join();if(k===sync.k)return;sync.k=k;for(const w of['outputs','inputs']){const old=midi[w];midi[w]=new Map(l.map(p=>[p.id,old.get(p.id)||{id:p.id,name:p.name,send:m=>put(p.id,[...m])}]))}ports()};await sync();
+ let tick=0,part=[];const poll=async()=>{try{if(++tick%25===0)await sync();const id=$('in').value;if(id&&midi.inputs.get(id)?.onmidimessage){const b=new Uint8Array(await(await need('POST','/api/heard?port='+id)).arrayBuffer());let i=0;while(i<b.length){let e=i+1;if(b[i]===0xf0){while(e<b.length&&b[e]!==0xf7)e++;e++}else while(e<b.length&&b[e]<128)e++;midi.inputs.get(id)?.onmidimessage?.({data:b.slice(i,e)});i=e}}}catch(e){say('Lost the Brick: '+e.message,'bad');await wait(2000)}setTimeout(poll,cap||settings?60:160)};poll();
+ await openRoot(new HDir);say('Connected to the Brick. '+$('say').textContent,'good');$('open').hidden=true}
+/* ---- the folder */
+const clean=s=>s.replace(/[^A-Za-z0-9 _+-]/g,'').trim().slice(0,40);
+async function dir(...p){let d=root;for(const n of p)d=await d.getDirectoryHandle(n,{create:true});return d}
+async function write(d,n,b){const w=await(await d.getFileHandle(n,{create:true})).createWritable();await w.write(b);await w.close()}
+async function has(d,n){try{await d.getFileHandle(n);return true}catch{return false}}
+async function free(d,base,ext){let n=base+ext;for(let i=2;await has(d,n);i++)n=`${base} (${i})${ext}`;return n}
+async function openRoot(h){root=h;defs=[];units=[];cur=null;for await(const[n,f]of(await dir('profiles')).entries())if(f.kind==='file'&&/\.txt$/i.test(n)&&n[0]!=='.'){const d=parse(await(await f.getFile()).text());if(!d.ok)continue;d.file=n;d.name=d.name||n.slice(0,-4);defs.push(d)}
+ defs.sort((a,b)=>a.name.localeCompare(b.name));units=defs.map(d=>mk(d,d.name));await scan();pick(units.find(u=>u.def.maps.length)||null);say(`${defs.length} synths, ${pats.length} patches`,'good')}
+const mk=(def,name)=>({def,name,chan:Math.max(0,def.chan),out:'',val:new Map});
+async function scan(){pats=[];for(const top of['patches','service'])for await(const[n,d]of(await dir(top)).entries())if(d.kind==='directory'&&!/^[._]/.test(n))for await(const[f,h]of d.entries())if(h.kind==='file'&&/\.(syx|snp)$/i.test(f)&&f[0]!=='.')pats.push({top,dev:n,file:f,h});pats.sort((a,b)=>(a.dev+a.file).localeCompare(b.dev+b.file));list()}
+$('open').onclick=async()=>{if(!window.showDirectoryPicker)return say('This browser cannot open folders. Use Chrome or Edge on a computer.','bad');let h;try{h=await showDirectoryPicker({mode:'readwrite'})}catch{return}try{await openRoot(h)}catch(e){say('Could not read that folder: '+e.message,'bad')}};
+/* ---- synths and their knobs */
+function pick(u){cur=u;editing=false;settings=false;$('sett').hidden=!u?.def.sets.length;$('sett').textContent='Device settings';if(u){$('ch').value=u.chan;if(u.out||!midi)$('out').value=u.out;}devs();knobs();list()}
+function devs(){$('devs').replaceChildren(...units.map(u=>{const b=document.createElement('button');b.className='it'+(u===cur?' on':'');b.textContent=u.name+' ';const s=document.createElement('small');s.textContent=u.def.maps.length||'';b.append(s);b.onclick=()=>pick(u);return b}))}
+let settings=false;const row=new Map;const shown=()=>settings?cur.def.sets:cur.def.maps;function paint(m){const r=row.get(m);if(!r)return;const v=cur.val.get(m);r.classList.toggle('set',v!==undefined);r.children[1].textContent=v===undefined?'–':v;if(v!==undefined)r.children[2].value=v}
+function knobs(){const c=$('ctl');row.clear();c.style.display='';if(!cur){const p=document.createElement('p');p.className='empty';p.textContent=root?'Choose a synth on the left.':'Nothing open yet.';return c.replaceChildren(p)}
+ const q=$('find').value.toLowerCase(),l=shown().filter(m=>m.name.toLowerCase().includes(q));
+ if(!shown().length){const p=document.createElement('p');p.className='empty';p.textContent='No controls in this definition yet. Edit it to add CC, NRPN or SysEx lines.';return c.replaceChildren(p)}
+ c.replaceChildren(...l.map(m=>{const d=document.createElement('label');d.className='k';const n=document.createElement('span'),o=document.createElement('output'),i=document.createElement('input');n.textContent=m.name||'(no name)';n.title=['CC ','NRPN ','SysEx, CC ','Setting '][m.kind]+m.a+(m.kind===1?':'+m.b:'');i.type='range';i.min=m.lo;i.max=m.hi;i.value=m.def??m.lo;
+  if(settings)n.title+=', '+m.lo+' to '+m.hi+', usually '+m.def;i.oninput=()=>{if(settings&&!cur.val.has(m)){i.value=m.def;return say('Read the settings from the synth first, so nothing is changed blind.','bad')}cur.val.set(m,+i.value);paint(m);if(!send(bytes(m,+i.value,cur.chan)))say('Choose a MIDI output to hear this. The knob is still remembered.')};d.append(n,o,i);row.set(m,d);return d}));for(const m of l)paint(m)}
+$('sett').onclick=async()=>{settings=!settings;$('sett').textContent=settings?'Back to knobs':'Device settings';knobs();if(!settings)return;for(const m of cur.def.sets)cur.val.delete(m);knobs();if(!outp()||!$('in').value)return say('Choose the synth as both output and input to read its settings.','bad');const u=cur;for(let go=0;go<3&&settings&&cur===u;go++){for(const m of u.def.sets)if(!u.val.has(m)){send(bytes(m,-1,u.chan));await wait(12)}for(let n=-1,t=0;t<14;t++){const h=u.def.sets.filter(m=>u.val.has(m)).length;if(h===u.def.sets.length)break;if(h!==n)n=h,t=0;await wait(60)}if(!u.def.sets.some(m=>u.val.has(m))&&go)break}const k=u.def.sets.filter(m=>u.val.has(m)).length;say(k?`Read ${k} of ${u.def.sets.length} settings. Changes go to the synth at once.`:'The synth did not answer. Check its firmware is recent enough.',k?'good':'bad')};
+$('find').oninput=()=>{if(!editing)knobs()};
+const knobBytes=()=>Uint8Array.from([...cur.val].filter(([m])=>m.kind!==3).flatMap(([m,v])=>bytes(m,v,cur.chan)));
+$('sendall').onclick=()=>{if(!cur?.val.size)return say('No knobs are set yet.');sendFile(knobBytes(),cur.def.gap)};
+$('snap').onclick=async()=>{if(settings)return say('Settings live in the synth. This saves knobs: go back to them first.');if(!root)return say('Open the Switchboard folder first.','bad');if(!cur?.val.size)return say('Move some knobs first. Only the ones you set are kept.');const n=clean(prompt('Name for these knob positions','')||'');if(!n)return;const d=await dir('patches',clean(cur.def.name)),f=await free(d,n,'.snp');await write(d,f,knobBytes());await scan();say('Saved '+f+' for channel '+(cur.chan+1),'good')};
+$('nudge').onclick=()=>{if(!cur?.val.size)return say('Set some knobs first. Only those are varied.');for(const[m,v]of cur.val){if(m.kind===3||m.hi-m.lo<12)continue;const n=Math.min(m.hi,Math.max(m.lo,Math.round(v+(Math.random()-.5)*(m.hi-m.lo)*.15)));cur.val.set(m,n);paint(m)}sendFile(knobBytes(),cur.def.gap)};
+$('unit').onclick=()=>{if(!cur)return;const n=units.filter(u=>u.def===cur.def).length+1,u=mk(cur.def,cur.def.name+' '+n);u.chan=Math.min(15,cur.chan+1);units.splice(units.indexOf(cur)+1,0,u);pick(u);say(u.name+' is on channel '+(u.chan+1)+'. It has its own knobs and output.')};
+/* ---- definitions, by hand */
+function edit(d){editing=true;const c=$('ctl');c.style.display='block';const t=document.createElement('textarea'),b=document.createElement('div');t.value=d.text;t.spellcheck=false;t.setAttribute('aria-label','Definition');b.className='bar';b.style.marginTop='10px';const s=document.createElement('button'),x=document.createElement('button');s.textContent='Save definition';s.className='p';x.textContent='Close';b.append(s,x);c.replaceChildren(t,b);x.onclick=()=>pick(cur);
+ t.oninput=()=>{const p=parse(t.value);say(!p.ok?'It needs a VERSION 1 line.':p.err.length?'Not understood: line '+p.err.join(', '):p.maps.length+' controls',!p.ok||p.err.length?'bad':'good')};t.oninput();
+ s.onclick=async()=>{if(!root)return say('Open the Switchboard folder first.','bad');const p=parse(t.value);if(!p.ok||p.err.length)return t.oninput();const f=d.file||clean(p.name||'New synth')+'.txt';if(!d.file&&await has(await dir('profiles'),f))return say('There is already a '+f+'. Change TRACKNAME.','bad');await write(await dir('profiles'),f,t.value);const nm=p.name||f.slice(0,-4);await openRoot(root);pick(units.find(u=>u.name===nm)||cur);say('Saved '+f+'. Copy it to the Hapax too if you like.','good')}}
+$('def').onclick=()=>cur&&edit(cur.def);
+$('newdef').onclick=()=>edit({text:`VERSION 1
+TRACKNAME My synth
+TYPE POLY
+OUTPORT NULL
+OUTCHAN NULL
+#SB ROLE SYNTH
+# Knobs that need SysEx: cc lowest highest name = message
+# 1n channel nibble (0n, 1n), vv the value, hh ll its two nibbles, mm its upper 7 bits, << to ck Roland's checksum
+#   #SB SYSEX 74 0 127 Cutoff = F0 41 10 42 12 << 40 00 7F vv ck F7
+# How a patch's first message begins (xx is anything), where its name is, and how to ask for it
+#   #SB PATCH F0 41 xx 00 6B 12 1F 00 00 00
+#   #SB NAMEAT 10 12
+[CC]
+74 Cutoff
+71 Resonance
+[/CC]
+[NRPN]
+[/NRPN]
+`});
+/* ---- patches */
+function list(){const q=$('pfind').value.toLowerCase(),here=cur&&clean(cur.def.name);let l=pats.filter(p=>(p.dev+' '+p.file).toLowerCase().includes(q));if(!q&&here)l=[...l.filter(p=>p.dev===here),...l.filter(p=>p.dev!==here)];
+ $('pats').replaceChildren(...l.slice(0,400).map(p=>{const r=document.createElement('div');r.className='pt'+(p.top==='service'?' svc':'');const b=document.createElement('button');b.className='it';b.title='Send to the synth';b.textContent=p.file.slice(0,-4)+' ';const s=document.createElement('small');s.textContent=p.dev+(p.top==='service'?', service':/snp$/i.test(p.file)?', knobs':'');b.append(s);b.onclick=()=>play(p);
+  const n=document.createElement('button');n.textContent='Rename';n.onclick=()=>rename(p);const x=document.createElement('button');x.textContent='Delete';x.onclick=()=>remove(p);r.append(b,n,x);return r}));if(!l.length){const e=document.createElement('p');e.className='empty';e.textContent=root?'No patches here. Import .syx files, or catch one from a synth.':'';$('pats').append(e)}}
+async function play(p){const o=outp();if(!o)return say('Choose a MIDI output first','bad');const svc=p.top==='service';if(svc&&!confirm(`Send ${p.file} to ${o.name}?\n\nService files change the instrument itself. Send them in the maker's order, and leave everything plugged in until it finishes.`))return;
+ if(remote){const x=await call('POST','/api/play?port='+o.id,p.top+'/'+p.dev+'/'+p.file);return say(x.ok?(svc?'The Brick is sending it. Watch its screen.':'Sent by the Brick'):await x.text(),x.ok?'good':'bad')}
+ const b=new Uint8Array(await(await p.h.getFile()).arrayBuffer());return sendFile(b,svc?Math.max(100,cur?.def.gap||0):cur?.def.gap||60)}
+$('svc').onclick=()=>root?cur?$('sfile').click():say('Choose the synth they are for first.','bad'):say('Open the Switchboard folder first.','bad');
+$('sfile').onchange=async()=>{const d=await dir('service',clean(cur.def.name));let k=0;for(const f of $('sfile').files){const b=new Uint8Array(await f.arrayBuffer());if(!messages(b).some(m=>m[0]===0xf0)){say(f.name+' has no SysEx in it.','bad');continue}await write(d,f.name.replace(/[^A-Za-z0-9 _+().-]/g,'_').replace(/^[. ]+/,'').slice(-60),b);k++}$('sfile').value='';await scan();if(k)say(`Added ${k} service file${k===1?'':'s'} for ${cur.def.name}, exactly as they came`,'good')};
+$('pfind').oninput=list;
+async function move(p,to,name){const b=await(await p.h.getFile()).arrayBuffer();await write(to,name,b);const c=await(await(await to.getFileHandle(name)).getFile()).arrayBuffer();if(c.byteLength!==b.byteLength)throw Error('the copy is not whole');await(await dir(p.top,p.dev)).removeEntry(p.file)}
+async function rename(p){const ext=p.file.slice(-4),n=clean(prompt('New name',p.file.slice(0,-4))||'');if(!n||n+ext===p.file)return;const d=await dir(p.top,p.dev);if(await has(d,n+ext))return say('That name is taken.','bad');await move(p,d,n+ext);await scan();say('Renamed. A song on the Brick that loads it needs setting again.','good')}
+async function remove(p){if(!confirm('Delete '+p.file+'? It moves to patches/_deleted.'))return;const d=await dir('patches','_deleted');await move(p,d,await free(d,p.file.slice(0,-4),p.file.slice(-4)));await scan();say('Moved to patches/_deleted','good')}
+async function store(b,def,base){const ms=messages(b).filter(m=>m[0]===0xf0),g=[];for(const m of ms){const st=!def?.pat||def.pat.every((x,i)=>x<0||x===m[i]);if(!g.length||st)g.push([m]);else g.at(-1).push(m)}
+ const d=await dir('patches',clean(def?def.name:'Imported')||'Imported');let k=0;for(const p of g){k++;let n='';if(def?.nameAt){const[a,l]=def.nameAt;if(a+l<p[0].length)n=clean(String.fromCharCode(...p[0].slice(a,a+l)))}n=n||(g.length>1?clean(base)+' '+String(k).padStart(3,'0'):clean(base))||'Patch';await write(d,await free(d,n,'.syx'),Uint8Array.from(p.flatMap(m=>[...m])))}return k}
+/* SysEx inside a standard MIDI file: F0, its length, the rest */
+function smf(b){const o=[];for(let i=0;i<b.length;i++)if(b[i]===0xf0){let n=0,j=i+1;do n=n<<7|b[j]&127;while(b[j++]&128);if(n>2&&b[j+n-1]===0xf7){const p=b.slice(j,j+n);if(p.slice(0,-1).every(x=>x<128)){o.push(0xf0,...p);i=j+n-1}}}return Uint8Array.from(o)}
+$('imp').onclick=()=>root?$('file').click():say('Open the Switchboard folder first.','bad');
+$('file').onchange=async()=>{let k=0;for(const f of $('file').files){let b=new Uint8Array(await f.arrayBuffer());if(/\.mid$/i.test(f.name))b=smf(b);const def=defs.filter(d=>f.name.toLowerCase().startsWith(d.name.toLowerCase())).sort((a,b)=>b.name.length-a.name.length)[0]||cur?.def;k+=await store(b,def,f.name.replace(/\.\w+$/,''))}$('file').value='';await scan();say(k?`Imported ${k} patches`:'No SysEx patches in those files.',k?'good':'bad')};
+$('catch').onclick=async()=>{if(cap){cap.stop=true;return}if(!root)return say('Open the Switchboard folder first.','bad');if(!midi||!$('in').value)return say('Choose the synth\'s MIDI input first.','bad');const def=cur?.def;cap={b:[],t:0,part:false,stop:false};$('catch').textContent='Stop';
+ if(def?.req){send(bytes({kind:2,tpl:def.req},0,cur.chan));say('Asked the synth for its patch…')}else say('Now send the patch from the synth\'s own menu…');while(!cap.stop&&!(cap.t&&Date.now()-cap.t>900))await wait(60);const b=Uint8Array.from(cap.b);cap=null;$('catch').textContent='Catch from synth';if(!b.length)return say('Nothing caught.');const k=await store(b,def,'Caught '+new Date().toISOString().slice(5,16).replace(/[T:]/g,' '));await scan();say(`Kept ${k} patch${k===1?'':'es'}`,'good')};
+if(remote){$('open').textContent='Connect';$('midi').hidden=true;$('open').onclick=join;say('This page comes from your Brick. Press Connect and enter the code on its PORTS page.')}
+addEventListener('unhandledrejection',e=>say('That did not work: '+(e.reason?.message||e.reason),'bad'));knobs();list();
+</script></body></html>

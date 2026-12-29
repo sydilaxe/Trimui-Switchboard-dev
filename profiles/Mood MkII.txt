@@ -1,0 +1,63 @@
+# Mood MkII. Made from the pencilresearch/midi database (midi.guide), CC BY-SA 4.0; this file is under the same licence.
+VERSION 1
+TRACKNAME Mood MkII
+TYPE NULL
+OUTPORT NULL
+OUTCHAN NULL
+INPORT NULL
+INCHAN NULL
+MAXRATE NULL
+#SB ROLE PEDAL
+[CC]
+102 Micro-looper bypass
+103 Wet channel bypass
+104 Hidden menu
+105 Wet channel freeze
+106 Micro-looper freeze
+107 Tap tempo
+93 Tap tempo legacy
+21 Wet channel mode
+22 Routing
+23 Micro-looper mode
+14 Time
+15 Mix
+16 Length
+17 Wet channel modify
+18 Clock
+19 Micro-looper modify
+20 Ramp speed
+51 MIDI clock ignore
+52 Stop ramping
+53 Wet channel clock divis
+54 Micro-looper channel cl
+55 True bypass mode
+56 Factory reset
+100 Expression over MIDI
+110 MIDI reset
+111 Preset save
+61 Time
+62 Wet channel modify
+63 Clock
+64 Micro-looper channel mo
+65 Length
+66 Bounce
+67 Sweep
+68 Polarity
+71 Classic
+72 Miso
+73 Spread
+74 Dry kill
+75 Trails
+76 Latch
+77 Micro-looper no dub
+78 Smooth
+59 Exit synth mode
+87 Output type
+80 Attack
+81 Decay
+82 Sustain
+83 Release
+57 Octave transpose
+84 Portamento
+1 Modulation wheel
+[/CC]

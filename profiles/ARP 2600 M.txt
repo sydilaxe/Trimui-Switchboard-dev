@@ -1,0 +1,16 @@
+# ARP 2600 M. Made from the pencilresearch/midi database (midi.guide), CC BY-SA 4.0; this file is under the same licence.
+VERSION 1
+TRACKNAME ARP 2600 M
+TYPE NULL
+OUTPORT NULL
+OUTCHAN NULL
+INPORT NULL
+INCHAN NULL
+MAXRATE NULL
+#SB ROLE SYNTH
+#SB MATCH 2600
+[CC]
+5 Portamento time
+65 Portamento
+69 Hold 2
+[/CC]

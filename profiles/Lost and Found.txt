@@ -1,0 +1,63 @@
+# Lost and Found. Made from the pencilresearch/midi database (midi.guide), CC BY-SA 4.0; this file is under the same licence.
+VERSION 1
+TRACKNAME Lost and Found
+TYPE NULL
+OUTPORT NULL
+OUTCHAN NULL
+INPORT NULL
+INCHAN NULL
+MAXRATE NULL
+#SB ROLE PEDAL
+[CC]
+14 Left time
+15 Mix
+16 Right time
+17 Left modify
+18 Blend
+19 Right modify
+102 Right footswitch
+103 Left footswitch
+104 Alt menu
+105 Left hold
+106 Right hold
+20 Ramp speed
+24 Left alt
+25 Spill
+26 Right alt
+27 Left EQ
+28 Glue
+29 Right EQ
+30 Master wet volume
+21 Left effects mode
+22 Routing
+23 Right effects mode
+32 Spread
+61 Left time
+62 Left modify
+63 Blend
+64 Right modify
+65 Right time
+66 Bounce
+67 Sweep
+68 Polarity
+71 Miso
+72 Spread
+73 Latch
+74 Left swap
+75 Right swap
+76 Unsync
+77 Trails
+78 Bank
+51 MIDI clock ignore
+52 Ramping
+53 Left tap subdivision
+54 Right tap subdivision
+56 Factory reset
+57 Dry kill
+93 Tap tempo
+100 Expression over MIDI
+111 Save preset
+112 Random left mode
+113 Random right mode
+114 Random both modes
+[/CC]
