@@ -72,8 +72,8 @@ int sb_control(const Sb *s, int p, int ch, int cc, int v, uint8_t *o)
 }
 int sb_setting(const SbProfile *p, int id, int v, int unit, uint8_t *o)
 {
-    const uint8_t *t = v < 0 ? p->rd : p->wr; int n = v < 0 ? p->nrd : p->nwr;
-    for (int i = 0; i < n; i++) o[i] = t[i] == 0x87 ? id : t[i] == 0x84 ? v >> 7 & 127 : t[i] == 0x83 ? v & 127 : t[i] >= 0x90 && t[i] <= 0x97 ? (t[i] & 7) << 4 | unit : t[i];
+    const uint8_t *t = v == SB_ASK ? p->rd : p->wr; int n = v == SB_ASK ? p->nrd : p->nwr;
+    for (int i = 0; i < n; i++) o[i] = t[i] == 0x87 ? id : t[i] == 0x84 ? v >> 7 & 127 : t[i] == 0x83 ? v & 127 : t[i] == 0x88 ? v >> 7 & 1 ? 2 : 0 : t[i] >= 0x90 && t[i] <= 0x97 ? (t[i] & 7) << 4 | unit : t[i];
     return n;
 }
 int sb_setting_heard(const SbProfile *p, const uint8_t *b, int n, int *v)
@@ -81,8 +81,16 @@ int sb_setting_heard(const SbProfile *p, const uint8_t *b, int n, int *v)
     if (!p->nwr || n != p->nwr) return -1;
     int id = -1; *v = 0;
     for (int i = 0; i < n; i++) { if (i < 4 && p->wr[i] < 0x80 && p->wr[i] != b[i]) return -1;
-        if (p->wr[i] == 0x87) id = b[i]; else if (p->wr[i] == 0x84) *v |= b[i] << 7; else if (p->wr[i] == 0x83) *v |= b[i]; }
-    return id;
+        if (p->wr[i] == 0x87) id = b[i]; else if (p->wr[i] == 0x84) *v |= b[i] << 7; else if (p->wr[i] == 0x83) *v |= b[i]; else if (p->wr[i] == 0x88) *v |= (b[i] >> 1 & 1) << 7; }
+    for (int i = 0; i < p->nset; i++) if (p->set[i].id == id) { if (p->set[i].lo < 0 && *v > 127) *v -= 256; return id; }      /* two's complement, in eight bits */
+    return -1;
+}
+const SbChoice *sb_choice(const SbProfile *p, int id, int v, int step)
+{
+    const SbChoice *all[64]; int n = 0, at = -1; for (int i = 0; i < p->nchoice; i++) if (p->choice[i].id[id >> 6 & 1] >> (id & 63) & 1) { if (p->choice[i].val == v) at = n; all[n++] = &p->choice[i]; }
+    if (!n || (!step && at < 0)) return NULL;
+    if (at < 0) return all[step > 0 ? 0 : n - 1];
+    at += step; return all[at < 0 ? 0 : at >= n ? n - 1 : at];
 }
 /* the same thing over and over, faster than anyone plays: a cable or a thru has made a circle */
 static int circling(Sb *s, int r, const uint8_t *b, int n, uint64_t t)
@@ -190,12 +198,12 @@ void sb_feed(SbParse *p, const uint8_t *b, int n, void (*msg)(void *, const uint
 }
 /* ---------------------------------------------------------------- profiles */
 static char *trim(char *s) { while (isspace((unsigned char)*s)) s++; char *e = s + strlen(s); while (e > s && isspace((unsigned char)e[-1])) *--e = 0; return s; }
-static int tpl(uint8_t *o, char *s)     /* hex, and: 1n the channel, hh ll a value's nibbles, vv 7 bits, mm its top 7, << .. ck Roland's checksum */
+static int tpl(uint8_t *o, char *s)     /* hex, and: 1n the channel, hh ll a value's nibbles, vv 7 bits, mm its top 7, << .. ck Roland's checksum; in WRITE and READ pp the setting, qq a value's eighth bit, packed as Retrokits does */
 {
     int n = 0; for (char *t = strtok(s, " \t,"); t; t = strtok(NULL, " \t,")) {
         if (n == 24 || strlen(t) != 2) return 0;
         if (!strcasecmp(t, "hh")) o[n++] = 0x81; else if (!strcasecmp(t, "ll")) o[n++] = 0x82; else if (!strcasecmp(t, "vv")) o[n++] = 0x83; else if (!strcasecmp(t, "mm")) o[n++] = 0x84;
-        else if (!strcmp(t, "<<")) o[n++] = 0x85; else if (!strcasecmp(t, "ck")) o[n++] = 0x86; else if (!strcasecmp(t, "pp")) o[n++] = 0x87;
+        else if (!strcmp(t, "<<")) o[n++] = 0x85; else if (!strcasecmp(t, "ck")) o[n++] = 0x86; else if (!strcasecmp(t, "pp")) o[n++] = 0x87; else if (!strcasecmp(t, "qq")) o[n++] = 0x88;
         else if ((t[1] == 'n' || t[1] == 'N') && t[0] >= '0' && t[0] <= '7') o[n++] = 0x90 | (t[0] - '0');
         else { char *e; long v = strtol(t, &e, 16); if (*e || (v > 127 && v != 0xf0 && v != 0xf7)) return 0; o[n++] = v; } }
     return n > 2 && o[0] == 0xf0 && o[n - 1] == 0xf7 ? n : 0;
@@ -209,8 +217,12 @@ static int sbline(SbProfile *p, char *s)
     else if (!strcmp(s, "NAMEAT")) return sscanf(v, "%d %d", &p->name_at, &p->name_len) == 2;
     else if (!strcmp(s, "WRITE")) return (p->nwr = tpl(p->wr, v)) > 0;
     else if (!strcmp(s, "READ")) return (p->nrd = tpl(p->rd, v)) > 0;
-    else if (!strcmp(s, "SETTING")) { int id, lo, hi, df, at = 0; if (p->nset == 128 || sscanf(v, "%d %d %d %d %n", &id, &lo, &hi, &df, &at) < 4 || id < 0 || id > 127 || lo < 0 || hi < lo || hi > 16383) return 0;
-        SbSetting *q = &p->set[p->nset++]; q->id = id; q->lo = lo; q->hi = hi; q->def = df; snprintf(q->name, sizeof q->name, "%s", v + at); }
+    else if (!strcmp(s, "CHOICE")) { if (p->nchoice == 64) return 0; SbChoice *c = &p->choice[p->nchoice]; memset(c, 0, sizeof *c); char *e = v; do { long id = strtol(e, &e, 10); if (id < 0 || id > 127) return 0; c->id[id >> 6] |= 1ull << (id & 63); } while (*e == ',' && e++);
+        int val, at = 0; if (sscanf(e, "%d %n", &val, &at) < 1 || !at || !e[at]) return 0; c->val = val; snprintf(c->name, sizeof c->name, "%s", e + at); p->nchoice++; }
+    else if (!strcmp(s, "ACTION")) { char *eq = strchr(v, '='); if (!eq || p->naction == 24) return 0; *eq = 0; SbAction *c = &p->action[p->naction]; snprintf(c->name, sizeof c->name, "%s", trim(v)); c->n = tpl(c->msg, eq + 1); if (!c->n) return 0; p->naction++; }
+    else if (!strcmp(s, "KEEPOUT")) { for (int i = 0; i < p->nset; i++) if (p->set[i].id == atoi(v)) { p->set[i].keepout = 1; return 1; } return 0; }
+    else if (!strcmp(s, "SETTING")) { int id, lo, hi, df, at = 0; if (p->nset == 128 || sscanf(v, "%d %d %d %d %n", &id, &lo, &hi, &df, &at) < 4 || id < 0 || id > 127 || lo < -128 || hi < lo || hi > 16383) return 0;
+        SbSetting *q = &p->set[p->nset++]; memset(q, 0, sizeof *q); q->id = id; q->lo = lo; q->hi = hi; q->def = df; snprintf(q->name, sizeof q->name, "%s", v + at); }
     else if (!strcmp(s, "RANGE")) return 1;      /* the editor's */
     else if (!strcmp(s, "PATCH")) {       /* how a patch's first message begins; xx is anything. The rest go with it */
         for (char *t = strtok(v, " \t"); t && p->npat < 24; t = strtok(NULL, " \t")) { char *e; long x = !strcasecmp(t, "xx") ? 255 : strtol(t, &e, 16); if (x != 255 && (*e || x < 0 || x > 0xf0)) return 0; p->pat[p->npat++] = x; }

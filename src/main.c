@@ -35,7 +35,7 @@ static SbParse ps[SB_PORTS]; static int dev_of[SB_PORTS]; static atomic_uint act
 static struct { char t[72]; uint32_t c; } mon[64]; static int nmon; static int mon_hold, mon_clock;
 static int quiet[SB_PORTS];      /* a service file is going there: nothing else may */
 static struct { int port, n, of; char what[64]; } job = {.port = -1};
-static int setp = -1, setc, setask, setv[128];  /* the settings page: its port, and what the device said (-1: nothing yet) */
+static int setp = -1, setc, setask, setv[128];  /* the settings page: its port, and what the device said (SB_ASK: nothing yet) */
 static uint8_t *wcap; static int nwcap, wcap_port = -1;      /* the computer listens here */
 static uint8_t *cap; static int ncap, cap_port = -1; static uint64_t cap_t; static int cap_n;     /* a dump being caught */
 static int cur_port; static uint64_t cur_t;
@@ -77,7 +77,7 @@ static void look_ports(void)        /* (locked) brickio's numbers move when some
     for (int i = 0; i < SB_PORTS; i++) dev_of[i] = -1, sb.port[i].here = 0;
     for (int d = 0; d < n; d++) { char nm[40], u[40]; if (!midi_port_name(d, nm, sizeof nm)) continue;
         snprintf(u, sizeof u, "%s", nm);
-        for (int k = 2; k < 9; k++) { int p = sb_port(&sb, u); if (p < 0) break; if (dev_of[p] < 0) { dev_of[p] = d; sb.port[p].here = 1; if (!ps[p].sx) ps[p].sx = malloc(SB_SYXBUF); break; } snprintf(u, sizeof u, "%.32s #%d", nm, k); } }
+        for (int k = 2; k <= SB_PORTS + 1; k++) { int p = sb_port(&sb, u); if (p < 0) break; if (dev_of[p] < 0) { dev_of[p] = d; sb.port[p].here = 1; if (!ps[p].sx) ps[p].sx = malloc(SB_SYXBUF); break; } snprintf(u, sizeof u, "%.32s #%d", nm, k); } }
 }
 static void raw(int dev, const uint8_t *b, int n, uint64_t t, void *ud)
 {
@@ -175,7 +175,18 @@ static void screen_wake(void) { const char *c = getenv("SK_SCREEN_WAKE"); if (!c
 static void present(void) { static int f; for (int i = 0; i < W * H; i++) fb[i] |= 0xff000000u; if (reset) make_screen(reset == 2), reset = 0; int bad = !tex || SDL_UpdateTexture(tex, NULL, fb, W * 4) < 0; if (ren) { SDL_RenderClear(ren); if (tex) bad |= SDL_RenderCopy(ren, tex, NULL, NULL) < 0; SDL_RenderPresent(ren); } if (bad && f % 60 == 59) make_screen(1); if (++f == 10) screen_wake(); if (f == 85 && getenv("SK_SCREEN_WAKE")) make_screen(1); }
 static void txt(int x, int y, const char *s, uint32_t c) { gfx_text(x, y, s, c, FONT_SMALL); }
 static void fit(char *o, const char *s, int w) { snprintf(o, 64, "%.60s", s); while (*o && gfx_text_w(o, FONT_SMALL) > w) o[strlen(o) - 1] = 0; }
-enum { PG_ROUTES, PG_PATCHES, PG_SONGS, PG_PORTS, PG_MONITOR, PG_N }; static const char *const pgn[PG_N] = {"ROUTES", "PATCHES", "SONGS", "PORTS", "MONITOR"};
+enum { PG_ROUTES, PG_PATCHES, PG_SONGS, PG_PORTS, PG_SETUPS, PG_MONITOR, PG_N }; static const char *const pgn[PG_N] = {"ROUTES", "PATCHES", "SONGS", "PORTS", "SETUPS", "MONITOR"};
+static char setup[200][44]; static int nsetup;      /* the whole of Switchboard, kept under a name: setups/NAME.txt */
+static int scmp(const void *a, const void *b) { return strcasecmp(a, b); }
+static void scan_setups(void) { nsetup = 0; mkdir("setups", 0755); DIR *d = opendir("setups"); if (!d) return; for (struct dirent *e; (e = readdir(d)) && nsetup < 200;) { int l = strlen(e->d_name); if (e->d_name[0] != '.' && l > 4 && l < 44 && !strcasecmp(e->d_name + l - 4, ".txt")) snprintf(setup[nsetup++], 44, "%.43s", e->d_name); } closedir(d); qsort(setup, nsetup, sizeof *setup, scmp); }
+static int setup_save(const char *name) { static char t[65536]; char p[80]; int n = sb_save(&sb, t, sizeof t); snprintf(p, sizeof p, "setups/%s", name); mkdir("setups", 0755); int ok = n > 0 && spill(p, t, n); scan_setups(); return ok; }
+static int grid = 1, gx, gy;     /* ROUTES as a grid: from each row's port, to each column's */
+static int grid_ports(uint8_t *v) { int n = 0; for (int i = 0; i < sb.nport; i++) { int k = sb.port[i].here; for (int j = 0; j < sb.nroute && !k; j++) k = sb.route[j].src == i || sb.route[j].dst == i; if (k) v[n++] = i; } return n; }
+static int grid_cell(int a, int b, int *first, int *plain) { int on = 0, all = 0; *first = -1; *plain = 1; for (int i = 0; i < sb.nroute; i++) { SbRoute *q = &sb.route[i]; if (q->src != a || q->dst != b) continue; all++; if (*first < 0 || (q->on && !sb.route[*first].on)) *first = i; if (q->on) on++;
+    if (q->on && ((q->types | SB_SYSEX) != SB_ALL || q->chans != 0xffff || q->chan >= 0 || q->transpose || q->lo || q->hi != 127 || q->from >= 0)) *plain = 0; } return on ? on : all ? -1 : 0; }     /* routes on, -1: only ones that are off */
+static Uint32 setwait; static int kb, kbx, kby, kbn; static char kbt[33], kbwhat[40]; enum { KB_SETUP = 1, KB_PATCH, KB_SONG, KB_WHOLE, KB_REWHOLE };
+static const char *const kbk[4] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ+-_ ", "0123456789"};
+static void kb_open(int why, const char *what, const char *was) { kb = why; kbx = kby = 0; snprintf(kbwhat, sizeof kbwhat, "%s", what); snprintf(kbt, sizeof kbt, "%.32s", was); kbn = strlen(kbt); }
 static int page, cur[PG_N], edit = -1, efield, target, asking; static char ask_t[64];
 enum { F_SRC, F_DST, F_ON, F_CHAN, F_TRANS, F_LO, F_HI, F_NOTES, F_CC, F_PCH, F_BEND, F_TOUCH, F_CLOCK, F_SYX, F_FROM, F_TO, F_CURVE, F_COUNT };
 static const char *const fn[F_COUNT] = {"From", "To", "On", "Channel out", "Transpose", "Lowest note", "Highest note", "Notes", "Controls (CC)", "Programs", "Bend", "Pressure", "Clock", "SysEx", "Shape: take", "Shape: send as", "Shape: curve"};
@@ -209,44 +220,89 @@ static void draw(void)
     int here = 0; for (int i = 0; i < sb.nport; i++) here += sb.port[i].here; char t[128], a[64], b[64]; snprintf(t, sizeof t, "%d ports", here); txt(W - 16 - gfx_text_w(t, FONT_SMALL), 12, t, here ? GOOD : DIM);
     const char *help = "";
     if (page == PG_ROUTES && edit >= 0) { SbRoute *q = &sb.route[edit]; (void)q; int top = list_top(efield, F_COUNT, 12); for (int i = 0; i < 12 && top + i < F_COUNT; i++) { int f = top + i, y = 56 + i * 31; bar(y, f == efield); txt(28, y, fn[f], DIM); field(edit, f, a); fit(b, a, 330); txt(270, y, b, INK); } help = "LEFT/RIGHT change   L2/R2 by ten   B back"; }
+    else if (page == PG_ROUTES && grid) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); gx = clampi(gx, 0, nv ? nv - 1 : 0); gy = clampi(gy, 0, nv ? nv - 1 : 0); if (!nv) txt(28, 80, "Plug a MIDI device or hub into the top port.", INK);
+        int top = list_top(gy, nv, 10), left = list_top(gx, nv, 11);
+        if (nv) txt(16, 48, "FROM", DIM), txt(180, 48, "TO", DIM);
+        for (int i = 0; i < 11 && left + i < nv; i++) { sprintf(t, "%d", left + i + 1); int x = 214 + i * 38; if (left + i == gx) gfx_fill(x, 44, 36, 24, 0x33414a); txt(x + 18 - gfx_text_w(t, FONT_SMALL) / 2, 48, t, left + i == gx ? ACC : INK); }
+        for (int j = 0; j < 10 && top + j < nv; j++) { int y = 72 + j * 32, a0 = v[top + j]; gfx_fill(12, y, 200, 30, top + j == gy ? 0x33414a : PANEL); lamp(24, y + 14, act_in[a0], sb.port[a0].here); sprintf(t, "%d ", top + j + 1); strcat(t, sb.port[a0].name); fit(a, t, 170); txt(36, y + 7, a, !sb.port[a0].here ? DIM : top + j == gy ? ACC : INK);
+            for (int i = 0; i < 11 && left + i < nv; i++) { int b0 = v[left + i], f, pl, k = grid_cell(a0, b0, &f, &pl), x = 214 + i * 38, me = left + i == gx && top + j == gy; gfx_fill(x, y, 36, 30, me ? INK : left + i == gx || top + j == gy ? 0x33414a : PANEL); if (me) gfx_fill(x + 2, y + 2, 32, 26, PANEL);
+                if (k > 0) { gfx_fill(x + 7, y + 6, 22, 18, ACC); if (!pl) gfx_fill(x + 11, y + 10, 14, 10, PANEL); if (k > 1) { sprintf(t, "%d", k); txt(x + 18 - gfx_text_w(t, FONT_SMALL) / 2, y + 7, t, pl ? BG : ACC); } } else if (k < 0) gfx_fill(x + 11, y + 13, 14, 4, sb.route[f].looped ? BAD : DIM); else if (a0 == b0) gfx_fill(x + 17, y + 14, 2, 2, 0x4a555d); } }
+        if (nv) { char c[64]; fit(a, sb.port[v[gy]].name, 250); fit(c, sb.port[v[gx]].name, 250); snprintf(t, sizeof t, "%s  ->  %s", a, c); txt(16, 402, t, ACC); } help = "A on/off  X its details  B as a list"; }
     else if (page == PG_ROUTES) { if (!sb.nroute) { txt(28, 80, here ? "No routes yet. A makes the first." : "Plug a MIDI device or hub into the top port.", INK); }
         int top = list_top(cur[0], sb.nroute, 12); for (int i = 0; i < 12 && top + i < sb.nroute; i++) { SbRoute *q = &sb.route[top + i]; int y = 56 + i * 31; bar(y, top + i == cur[0]); lamp(32, y + 9, act_in[q->src], sb.port[q->src].here); uint32_t c = q->on ? INK : DIM;
             fit(a, sb.port[q->src].name, 170); txt(46, y, a, c); txt(224, y, q->looped ? "LOOP" : q->on ? " -> " : "  x ", q->looped ? BAD : q->on ? ACC : DIM); lamp(282, y + 9, act_out[q->dst], sb.port[q->dst].here); fit(a, sb.port[q->dst].name, 170); txt(296, y, a, c);
             *t = 0; if (q->chan >= 0) sprintf(t + strlen(t), "ch%d ", q->chan + 1); if (q->transpose) sprintf(t + strlen(t), "%+d ", q->transpose); if (q->from >= 0) strcat(t, "shaped"); fit(b, t, 140); txt(480, y, b, ACC); }
-        help = "A edit  X new  Y on/off  SELECT remove"; }
+        help = "A edit  X new  Y on/off  SELECT remove  B grid"; }
     else if (page == PG_PATCHES) { if (!npat) txt(28, 80, "Put .syx files in this app's import folder,", INK), txt(28, 108, "or press X to catch one from a synth.", INK);
         int top = list_top(cur[1], npat, 11); for (int i = 0; i < 11 && top + i < npat; i++) { Pat *p = &pat[top + i]; int y = 56 + i * 31; bar(y, top + i == cur[1]); fit(a, p->dev, 150); txt(28, y, a, DIM); snprintf(t, sizeof t, "%.*s", (int)strlen(p->name) - 4, p->name); fit(b, t, p->svc ? 300 : 400); txt(200, y, b, INK); if (p->svc) txt(530, y, "SERVICE", BAD); }
         if (sb.nport) { target = clampi(target, 0, sb.nport - 1); snprintf(t, sizeof t, "To: %s", sb.port[target].name); lamp(24, 412, act_out[target], sb.port[target].here); txt(40, 402, t, ACC); }
         if (cap_port >= 0) { if (cap_n) snprintf(t, sizeof t, "Catching: %d messages, %d bytes", cap_n, ncap); else snprintf(t, sizeof t, "Now send the patch from %s", sb.port[cap_port].name); gfx_fill(60, 190, 520, 80, ACC); fit(a, t, 490); txt(76, 220, a, BG); }
-        help = "A send  </> port  X catch  Y to song  SELECT delete"; }
+        help = "A send  </> port  X catch  Y to song  B name  SELECT del"; }
     else if (page == PG_SONGS) { if (!sb.nsong) { txt(28, 80, "Set the routes up, send a program change", INK); txt(28, 108, "from your sequencer, then press X here.", INK); }
         int top = list_top(cur[2], sb.nsong, 12); for (int i = 0; i < 12 && top + i < sb.nsong; i++) { SbSong *g = &sb.song[top + i]; int y = 56 + i * 31; bar(y, top + i == cur[2]); txt(28, y, g->name, top + i == sb.now_song ? ACC : INK); snprintf(t, sizeof t, "PC %d from %.16s%s%s", g->trig_pc + 1, sb.port[g->trig_port].name, g->bar ? ", on the bar" : ", at once", top + i == sb.next_song ? " ..." : ""); fit(a, t, 400); txt(200, y, a, DIM); }
-        help = "A go  X keep now as a song  Y bar/at once  SELECT remove"; }
-    else if (page == PG_PORTS && setp >= 0) { SbProfile *p = &prof[sb.port[setp].profile]; int top = list_top(setc, p->nset, 11); snprintf(t, sizeof t, "%s settings", p->name); txt(16, 50, t, ACC);
-        for (int i = 0; i < 11 && top + i < p->nset; i++) { SbSetting *q = &p->set[top + i]; int y = 84 + i * 31, v = setv[q->id]; bar(y, top + i == setc); txt(28, y, q->name, v < 0 ? DIM : INK); if (v < 0) strcpy(t, "?"); else if (q->hi == 1) strcpy(t, v ? "1" : "0"); else sprintf(t, "%d", v); txt(400, y, t, v == q->def || v < 0 ? DIM : ACC); snprintf(t, sizeof t, "%d-%d, usual %d", q->lo, q->hi, q->def); fit(a, t, 170); txt(470, y, a, 0x55606a); }
-        help = "LEFT/RIGHT change  Y the usual  X read again  B back"; }
+        help = "A go  X keep now  Y bar/at once  B name  SELECT remove"; }
+    else if (page == PG_PORTS && setp >= 0) { SbProfile *p = &prof[sb.port[setp].profile]; int all = p->nset + p->naction, top = list_top(setc, all, 11); snprintf(t, sizeof t, "%s settings", p->name); txt(16, 50, t, ACC);
+        for (int i = 0; i < 11 && top + i < all; i++) { int y = 84 + i * 31; bar(y, top + i == setc); if (top + i >= p->nset) { txt(28, y, p->action[top + i - p->nset].name, GOOD); continue; }
+            SbSetting *q = &p->set[top + i]; int v = setv[q->id]; const SbChoice *c = v == SB_ASK ? NULL : sb_choice(p, q->id, v, 0); int has = sb_choice(p, q->id, SB_ASK, 1) != NULL; txt(28, y, q->name, v == SB_ASK ? DIM : INK);
+            if (v == SB_ASK) strcpy(t, "?"); else if (c) snprintf(t, sizeof t, "%s", c->name); else sprintf(t, has ? "%d (other)" : q->lo < 0 ? "%+d" : "%d", v); fit(a, t, has ? 280 : 90); txt(has ? 330 : 400, y, a, v == q->def || v == SB_ASK ? DIM : ACC);
+            if (!has) { snprintf(t, sizeof t, "%d-%d, usual %d", q->lo, q->hi, q->def); if (q->lo < 0) snprintf(t, sizeof t, "%d to %+d", q->lo, q->hi); fit(a, t, 170); txt(470, y, a, 0x55606a); } }
+        help = setc >= p->nset ? "A do it  B back" : "LEFT/RIGHT change  Y usual  SELECT save setup  X reread"; }
     else if (page == PG_PORTS) { if (!sb.nport) txt(28, 80, "Plug a MIDI device or hub into the top port.", INK);
         int top = list_top(cur[PG_PORTS], sb.nport, 12); for (int i = 0; i < 12 && top + i < sb.nport; i++) { SbPort *p = &sb.port[top + i]; int y = 56 + i * 31; bar(y, top + i == cur[PG_PORTS]); lamp(32, y + 9, act_in[top + i], p->here); fit(a, p->name, 230); txt(46, y, a, p->here ? INK : DIM); fit(a, p->profile >= 0 ? prof[p->profile].name : "no profile", 170); txt(290, y, a, p->profile >= 0 ? ACC : DIM); txt(480, y, sb_role_names[p->role], DIM); }
         if (sb.nport) { int q = sb.port[clampi(cur[PG_PORTS], 0, sb.nport - 1)].profile; help = q >= 0 && prof[q].nset ? "LEFT/RIGHT what is on it  A role  X its settings" : "LEFT/RIGHT what is on it   A its role"; }
         if (web_on()) { char u[48], cd[8]; web_where(u, cd); if (*u) snprintf(t, sizeof t, "Computer: http://%s   code %s", u, cd); else snprintf(t, sizeof t, "Computer: no Wi-Fi yet"); gfx_fill(12, 402, W - 24, 32, 0x33414a); txt(24, 409, t, ACC); } else txt(24, 409, "Y: let a computer on this Wi-Fi in", DIM); }
+    else if (page == PG_SETUPS) { txt(16, 50, "Routes, ports and songs, all together", DIM); if (!nsetup) txt(28, 90, "None yet. X keeps what is set now.", INK);
+        int top = list_top(cur[page], nsetup, 11); for (int i = 0; i < 11 && top + i < nsetup; i++) { int y = 84 + i * 31; bar(y, top + i == cur[page]); snprintf(t, sizeof t, "%.*s", (int)strlen(setup[top + i]) - 4, setup[top + i]); txt(28, y, t, INK); } help = nsetup ? "A load  X save new  Y save over  B name  SELECT del" : "X save new"; }
     else { for (int i = 0; i < 14; i++) { int k = nmon - 14 + i; if (k >= 0) txt(20, 52 + i * 26, mon[k & 63].t, mon[k & 63].c); } help = "A hold  X clock shown  START panic"; }
+    if (kb) { gfx_fill(40, 90, 560, 300, 0x2a343b); txt(64, 106, kbwhat, ACC); gfx_fill(64, 134, 512, 34, BG); snprintf(t, sizeof t, "%s|", kbt); txt(76, 142, t, INK); for (int j = 0; j < 4; j++) for (int i = 0; i < 10; i++) { char c[3] = {kbk[j][i] == ' ' ? 0 : kbk[j][i], 0, 0}; if (!c[0]) strcpy(c, "SP"); int on = i == kbx && j == kby; gfx_fill(64 + i * 52, 186 + j * 42, 46, 36, on ? ACC : PANEL); txt(64 + i * 52 + 23 - gfx_text_w(c, FONT_SMALL) / 2, 194 + j * 42, c, on ? BG : INK); }
+        help = "A type  B rub out  Y lower case  X save  SELECT cancel"; }
     gfx_fill(0, H - 40, W, 40, PANEL); if (asking) { gfx_fill(0, H - 40, W, 40, BAD); snprintf(t, sizeof t, "%s  A yes   B no", ask_t); txt(16, H - 30, t, BG); } else if (note[0] && SDL_GetTicks() - note_t < 3000) txt(16, H - 30, note, ACC); else txt(16, H - 30, help, DIM);
 }
 static void ask(const char *s) { asking = 1; snprintf(ask_t, sizeof ask_t, "%s", s); }
+static void kb_done(void)
+{
+    char nm[40], a[200], b[200]; cleanname(nm, 33, (const uint8_t *)kbt, kbn); int why = kb, c = cur[page]; kb = 0; if (!nm[0]) { say("It needs a name"); return; }
+    if (why == KB_SONG && c < sb.nsong) { snprintf(sb.song[c].name, sizeof sb.song[c].name, "%.23s", nm); touch(); }
+    else if (why == KB_WHOLE || why == KB_REWHOLE) { char f[44]; snprintf(f, sizeof f, "%.36s.txt", nm); snprintf(b, sizeof b, "setups/%s", f); if (!access(b, F_OK)) { say("That name is taken"); return; }
+        if (why == KB_WHOLE) say(setup_save(f) ? "Saved" : "Couldn't save it"); else if (c < nsetup) { snprintf(a, sizeof a, "setups/%s", setup[c]); say(rename(a, b) ? "Couldn't rename it" : "Renamed"); scan_setups(); }
+        for (int i = 0; i < nsetup; i++) if (!strcmp(setup[i], f)) cur[page] = i; }
+    else if (why == KB_PATCH && c < npat) { const char *top = pat[c].svc ? "service" : "patches"; snprintf(a, sizeof a, "%s/%s/%s", top, pat[c].dev, pat[c].name); snprintf(b, sizeof b, "%s/%s/%s%s", top, pat[c].dev, nm, pat[c].name + strlen(pat[c].name) - 4);
+        if (!access(b, F_OK)) { say("That name is taken"); return; } if (rename(a, b)) { say("Couldn't rename it"); return; }
+        char was[100], is[100]; snprintf(was, sizeof was, "%s/%s", pat[c].dev, pat[c].name); snprintf(is, sizeof is, "%s%s", b + 8, ""); for (int i = 0; i < sb.nsong; i++) for (int j = 0; j < sb.song[i].nsend; j++) if (!pat[c].svc && !strcmp(sb.song[i].send[j].patch, was)) snprintf(sb.song[i].send[j].patch, 64, "%s", is), touch();
+        scan_patches(); say("Renamed"); }
+    else if (why == KB_SETUP && setp >= 0) { SbProfile *p = &prof[sb.port[setp].profile]; static uint8_t o[128 * 24]; int n = 0, k = 0; for (int i = 0; i < p->nset; i++) if (!p->set[i].keepout && setv[p->set[i].id] != SB_ASK) n += sb_setting(p, p->set[i].id, setv[p->set[i].id], 0, o + n), k++;
+        char dir[40]; cleanname(dir, 32, (const uint8_t *)p->name, strlen(p->name)); snprintf(a, sizeof a, "patches/%s", dir); mkdir(a, 0755); snprintf(b, sizeof b, "%s/%s.syx", a, nm); if (!access(b, F_OK)) { say("That name is taken"); return; } if (!spill(b, o, n)) { say("Couldn't save it"); return; } scan_patches(); char t[80]; snprintf(t, sizeof t, "Saved on PATCHES, %d settings", k); say(t); }
+}
 static void press(int k)     /* (locked) */
 {
     if (k == BI_START) { sb_panic(&sb); say("Panic: every note off"); return; }
     if (job.port >= 0) return;                 /* a service file is going out: hands off */
+    if (kb) { if (k == BI_LEFT) kbx = wrap(kbx - 1, 10); if (k == BI_RIGHT) kbx = wrap(kbx + 1, 10); if (k == BI_UP) kby = wrap(kby - 1, 4); if (k == BI_DOWN) kby = wrap(kby + 1, 4); if (k == BI_B && kbn) kbt[--kbn] = 0; if ((k == BI_A || k == BI_Y) && kbn < 32) kbt[kbn++] = k == BI_Y ? tolower(kbk[kby][kbx]) : kbk[kby][kbx], kbt[kbn] = 0; if (k == BI_SELECT) kb = 0; if (k == BI_X) kb_done(); return; }
     if (asking) { int was = asking; asking = 0; if (k != BI_A) return; int c = cur[page];
         if (was == 2) { char f[128]; snprintf(f, sizeof f, "%s/%s", pat[c].dev, pat[c].name); queue_file(target, "service", f, 1); return; }
+        if (was == 3) { if (setp < 0) return; SbProfile *p = &prof[sb.port[setp].profile]; int i = setc - p->nset; if (i >= 0 && i < p->naction) { uint8_t m[24]; for (int j = 0; j < p->action[i].n; j++) { int v = p->action[i].msg[j]; m[j] = v >= 0x90 && v <= 0x97 ? (v & 7) << 4 : v; } emit(NULL, setp, m, p->action[i].n); say("Told it"); setwait = SDL_GetTicks() + 500; } return; }
+        if (was >= 4 && was <= 6) { if (c >= nsetup) return; char p[80], q[100], nm[44]; snprintf(nm, sizeof nm, "%s", setup[c]); snprintf(p, sizeof p, "setups/%s", nm);
+            if (was == 5) { say(setup_save(nm) ? "Saved over" : "Couldn't save it"); return; }
+            if (was == 6) { mkdir("setups/_deleted", 0755); snprintf(q, sizeof q, "setups/_deleted/%s", nm); say(rename(p, q) ? "Couldn't delete it" : "Moved to setups/_deleted"); scan_setups(); cur[page] = clampi(c, 0, nsetup ? nsetup - 1 : 0); return; }
+            int n; char *f = (char *)slurp(p, &n); if (!f || strncmp(f, "switchboard\t1", 13)) { free(f); say("That file isn't a setup"); return; }
+            if (strcmp(nm, "Before loading.txt") && !setup_save("Before loading.txt")) { free(f); say("Couldn't keep the present one: not loaded"); return; }
+            for (int i = 0; i < sb.nroute; i++) sb_route_flush(&sb, i); sb.nroute = sb.nsong = 0; sb.now_song = sb.next_song = -1; edit = setp = -1; gx = gy = cur[PG_ROUTES] = cur[PG_SONGS] = 0; for (int i = 0; i < sb.nport; i++) sb.port[i].role = 0;
+            sb_load(&sb, f); free(f); touch(); char t[90]; snprintf(t, sizeof t, "Loaded. Routes: %d, songs: %d", sb.nroute, sb.nsong); say(t); for (int i = 0; i < nsetup; i++) if (!strcmp(setup[i], nm)) cur[page] = i; return; }
         if (page == PG_ROUTES && c < sb.nroute) sb_route_remove(&sb, c), cur[0] = clampi(c, 0, sb.nroute ? sb.nroute - 1 : 0), touch();
         else if (page == PG_SONGS && c < sb.nsong) { memmove(&sb.song[c], &sb.song[c + 1], (--sb.nsong - c) * sizeof *sb.song); sb.now_song = sb.next_song = -1; cur[2] = clampi(c, 0, sb.nsong ? sb.nsong - 1 : 0); touch(); }
         else if (page == PG_PATCHES && c < npat) { char a[160], b[160]; mkdir("patches/_deleted", 0755); snprintf(a, sizeof a, "%s/%s/%s", pat[c].svc ? "service" : "patches", pat[c].dev, pat[c].name); snprintf(b, sizeof b, "patches/_deleted/%s", pat[c].name); say(rename(a, b) ? "Couldn't move it" : "Moved to patches/_deleted"); scan_patches(); cur[1] = clampi(c, 0, npat ? npat - 1 : 0); }
         return; }
     if (cap_port >= 0) { if (k == BI_B || k == BI_X) cap_port = -1; return; }
     if (k == BI_L1 || k == BI_R1) { page = wrap(page + (k == BI_R1 ? 1 : -1), PG_N); edit = setp = -1; return; }
-    int *c = &cur[page], n = page == PG_ROUTES ? sb.nroute : page == PG_PATCHES ? npat : page == PG_SONGS ? sb.nsong : page == PG_PORTS ? sb.nport : 0;
+    int *c = &cur[page], n = page == PG_ROUTES ? sb.nroute : page == PG_PATCHES ? npat : page == PG_SONGS ? sb.nsong : page == PG_PORTS ? sb.nport : page == PG_SETUPS ? nsetup : 0;
     if (edit >= 0) { if (k == BI_UP || k == BI_DOWN) efield = wrap(efield + (k == BI_DOWN ? 1 : -1), F_COUNT); else if (k == BI_LEFT || k == BI_RIGHT || k == BI_L2 || k == BI_R2) turn(edit, efield, k == BI_LEFT ? -1 : k == BI_RIGHT ? 1 : k == BI_L2 ? -10 : 10), touch(); else if (k == BI_B || k == BI_A) edit = -1; return; }
+    if (page == PG_ROUTES && grid) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); if (k == BI_B) { grid = 0; return; } if (!nv) return; gx = clampi(gx, 0, nv - 1); gy = clampi(gy, 0, nv - 1);
+        if (k == BI_UP) gy = wrap(gy - 1, nv); if (k == BI_DOWN) gy = wrap(gy + 1, nv); if (k == BI_LEFT) gx = wrap(gx - 1, nv); if (k == BI_RIGHT) gx = wrap(gx + 1, nv); if (k == BI_L2) gx = clampi(gx - 10, 0, nv - 1); if (k == BI_R2) gx = clampi(gx + 10, 0, nv - 1);
+        if (k != BI_A && k != BI_X) return;
+        int f, pl, a = v[gy], b = v[gx], g = grid_cell(a, b, &f, &pl); if (f < 0) { f = sb_route_add(&sb, a, b); if (f < 0) { say("64 routes is all it holds: remove one on the list"); return; } if (k == BI_X) sb.route[f].on = 0, say("New, and off: set it, then turn it on"); }
+        else if (k == BI_A) for (int i = 0; i < sb.nroute; i++) { SbRoute *q = &sb.route[i]; if (q->src == a && q->dst == b && q->on == (g > 0)) turn(i, F_ON, 1); }
+        cur[0] = f; if (k == BI_X) edit = f, efield = 0; touch(); return; }
+    if (page == PG_ROUTES && k == BI_B) { grid = 1; if (cur[0] < sb.nroute) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); for (int i = 0; i < nv; i++) { if (v[i] == sb.route[cur[0]].src) gy = i; if (v[i] == sb.route[cur[0]].dst) gx = i; } } return; }
     if (setp < 0) { if (k == BI_UP) *c = clampi(*c - 1, 0, n ? n - 1 : 0); if (k == BI_DOWN) *c = clampi(*c + 1, 0, n ? n - 1 : 0); if (k == BI_L2) *c = clampi(*c - 10, 0, n ? n - 1 : 0); if (k == BI_R2) *c = clampi(*c + 10, 0, n ? n - 1 : 0); }
     if (page == PG_ROUTES) {
         if ((k == BI_X || (k == BI_A && !n)) && sb.nport) { int r = sb_route_add(&sb, 0, sb.nport > 1 ? 1 : 0); if (r < 0) say("64 routes is all it holds"); else { sb.route[r].on = 0; cur[0] = edit = r; efield = 0; touch(); say("New, and off: set it, then turn it on"); } }
@@ -257,19 +313,24 @@ static void press(int k)     /* (locked) */
         else if (k == BI_X && sb.nport) { if (!sb.port[target].here) say("That port isn't connected"); else { ncap = cap_n = 0; cap_port = target; int q = sb.port[target].profile; if (q >= 0 && prof[q].nreq) { uint8_t m[24]; for (int i = 0; i < prof[q].nreq; i++) { int v = prof[q].req[i]; m[i] = v >= 0x90 && v <= 0x97 ? (v & 7) << 4 | (prof[q].chan < 0 ? 0 : prof[q].chan) : v; } emit(NULL, target, m, prof[q].nreq); } } }
         else if (k == BI_Y && n && sb.nport) { if (pat[*c].svc) say("Service files stay out of songs"); else if (sb.now_song < 0) say("Choose a song first, on SONGS"); else { SbSong *g = &sb.song[sb.now_song]; int at = 0; while (at < g->nsend && g->send[at].port != target) at++; if (at == SB_SENDS) say("That song is full"); else { if (at == g->nsend) g->send[g->nsend++] = (SbSend){.port = target, .bank = -1, .pc = -1};
             if (strlen(pat[*c].dev) + strlen(pat[*c].name) > 62) say("That name is too long for a song"); else { snprintf(g->send[at].patch, 64, "%s/%s", pat[*c].dev, pat[*c].name); char t[60]; snprintf(t, sizeof t, "%s will load it", g->name); say(t); touch(); } } } }
+        else if (k == BI_B && n) { char t[40]; snprintf(t, sizeof t, "%.*s", (int)strlen(pat[*c].name) - 4 > 32 ? 32 : (int)strlen(pat[*c].name) - 4, pat[*c].name); kb_open(KB_PATCH, "Rename", t); }
         else if (k == BI_SELECT && n) ask("Delete this patch?");
     } else if (page == PG_SONGS) {
-        if (k == BI_A && n) sb_song_go(&sb, *c); else if (k == BI_Y && n) sb.song[*c].bar ^= 1, touch(); else if (k == BI_SELECT && n) ask("Remove this song?");
+        if (k == BI_A && n) sb_song_go(&sb, *c); else if (k == BI_Y && n) sb.song[*c].bar ^= 1, touch(); else if (k == BI_B && n) kb_open(KB_SONG, "Name this song", sb.song[*c].name); else if (k == BI_SELECT && n) ask("Remove this song?");
         else if (k == BI_X) { if (last_pc < 0) say("Send a program change first"); else if (sb.nsong < SB_SONGS) { SbSong g = {.trig_port = last_pc_port, .trig_chan = last_pc_ch, .trig_pc = last_pc, .bar = 1}; int at = sb.nsong; for (int i = 0; i < sb.nsong; i++) if (sb.song[i].trig_pc == last_pc && sb.song[i].trig_port == last_pc_port && sb.song[i].trig_chan == last_pc_ch) at = i;
             if (at < sb.nsong) g = sb.song[at], g.routes = 0; else snprintf(g.name, sizeof g.name, "Song %d", at + 1); for (int r = 0; r < sb.nroute; r++) if (sb.route[r].on) g.routes |= 1ull << r; sb.song[at] = g; if (at == sb.nsong) sb.nsong++, say("Kept"); else say("Song updated"); cur[2] = at; sb.now_song = at; touch(); } }
-    } else if (page == PG_PORTS && setp >= 0) { SbProfile *p = &prof[sb.port[setp].profile]; SbSetting *q = &p->set[setc]; int *v = &setv[q->id], old = *v;
-        if (k == BI_B) { setp = -1; return; } if (k == BI_UP) setc = clampi(setc - 1, 0, p->nset - 1); if (k == BI_DOWN) setc = clampi(setc + 1, 0, p->nset - 1); if (k == BI_X) setask = 0;
-        int st = q->hi > 1000 ? 128 : 1, d = k == BI_LEFT ? -st : k == BI_RIGHT ? st : k == BI_L2 ? -10 * st : k == BI_R2 ? 10 * st : 0;
-        if (d || k == BI_Y) { if (*v < 0) { say("It hasn't answered: X reads it again"); return; } *v = k == BI_Y ? q->def : clampi(*v + d, q->lo, q->hi); if (*v != old) { uint8_t m[24]; int l = sb_setting(p, q->id, *v, 0, m); emit(NULL, setp, m, l); } }
+    } else if (page == PG_PORTS && setp >= 0) { SbProfile *p = &prof[sb.port[setp].profile]; int all = p->nset + p->naction;
+        if (k == BI_B) { setp = -1; return; } if (k == BI_UP) setc = wrap(setc - 1, all); if (k == BI_DOWN) setc = wrap(setc + 1, all); if (k == BI_X) { setask = 0; for (int i = 0; i < 128; i++) setv[i] = SB_ASK; }
+        if (setc >= p->nset) { if (k == BI_A) { ask(p->action[setc - p->nset].name); asking = 3; } return; }
+        SbSetting *q = &p->set[setc]; int *v = &setv[q->id], old = *v, st = q->hi > 1000 ? 128 : 1, d = k == BI_LEFT ? -1 : k == BI_RIGHT ? 1 : k == BI_L2 ? -10 : k == BI_R2 ? 10 : 0;
+        if (k == BI_SELECT) { int got = 0, want = 0; for (int i = 0; i < p->nset; i++) if (!p->set[i].keepout) want++, got += setv[p->set[i].id] != SB_ASK; if (got < want) say("Not all of it is read yet: X reads it again"); else kb_open(KB_SETUP, "Name this setup", ""); return; }
+        if (d || k == BI_Y) { if (*v == SB_ASK) { say("It hasn't answered: X reads it again"); return; } const SbChoice *c = d ? sb_choice(p, q->id, *v, d > 0 ? 1 : -1) : NULL; *v = k == BI_Y ? q->def : c ? c->val : clampi(*v + d * st, q->lo, q->hi); if (*v != old) { uint8_t m[24]; int l = sb_setting(p, q->id, *v, 0, m); emit(NULL, setp, m, l); if (q->keepout) say("Unplug it and plug it in again for this one"); } }
     } else if (page == PG_PORTS) { if (k == BI_Y) { if (web_on()) web_stop(), say("The computer is shut out"); else if (!web_start(8080)) say("Couldn't start the server"); return; }
         if (!n) return; SbPort *p = &sb.port[*c];
-        if (k == BI_X && p->profile >= 0 && prof[p->profile].nset) { if (!p->here) { say("That port isn't connected"); return; } setp = *c; setc = setask = 0; for (int i = 0; i < 128; i++) setv[i] = -1; return; }
+        if (k == BI_X && p->profile >= 0 && prof[p->profile].nset) { if (!p->here) { say("That port isn't connected"); return; } setp = *c; setc = setask = 0; for (int i = 0; i < 128; i++) setv[i] = SB_ASK; return; }
         if (k == BI_LEFT || k == BI_RIGHT) { p->profile = wrap(p->profile + 1 + (k == BI_RIGHT ? 1 : -1), sb.nprof + 1) - 1; if (p->profile >= 0 && prof[p->profile].role) p->role = prof[p->profile].role; touch(); } else if (k == BI_A) p->role = wrap(p->role + 1, SB_R_COUNT), touch();
+    } else if (page == PG_SETUPS) { char t[60]; if (k == BI_X) { kb_open(KB_WHOLE, "Name for all of this", ""); return; } if (!n) return; int l = strlen(setup[*c]) - 4;
+        if (k == BI_A) snprintf(t, sizeof t, "Load %.*s?", l, setup[*c]), ask(t), asking = 4; else if (k == BI_Y) snprintf(t, sizeof t, "Save over %.*s?", l, setup[*c]), ask(t), asking = 5; else if (k == BI_SELECT) snprintf(t, sizeof t, "Delete %.*s?", l, setup[*c]), ask(t), asking = 6; else if (k == BI_B) snprintf(t, sizeof t, "%.*s", l > 32 ? 32 : l, setup[*c]), kb_open(KB_REWHOLE, "Rename", t);
     } else { if (k == BI_A) mon_hold ^= 1; if (k == BI_X) mon_clock ^= 1; }
 }
 /* ------------------------------------------------------------ what the web server may ask (its thread) */
@@ -286,7 +347,7 @@ int main(void)
     SDL_ShowCursor(SDL_DISABLE); win = SDL_CreateWindow("Switchboard", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1024, 768, SDL_WINDOW_SHOWN | (getenv("SW_WINDOWED") ? 0 : SDL_WINDOW_FULLSCREEN)); if (!win) return 1;
     make_screen(1); gfx_target(fb); bi_init("SW"); bi_open_joysticks(); cap = malloc(1 << 20); wcap = malloc(1 << 18); web_hooks((WebHooks){w_ports, w_send, w_play, w_heard, w_changed}); if (getenv("SW_WEB")) web_start(atoi(getenv("SW_WEB")));
     sb_init(&sb, emit, NULL); sb.patch = ask_patch; sb.prof = prof; for (int i = 0; i < SB_PORTS; i++) dev_of[i] = -1;
-    load_profiles(); { int n; char *t = (char *)slurp("switchboard.txt", &n); if (t) sb_load(&sb, t), free(t); } scan_patches(); import_all(); scan_patches();
+    load_profiles(); { int n; char *t = (char *)slurp("switchboard.txt", &n); if (t) sb_load(&sb, t), free(t); } scan_patches(); import_all(); scan_patches(); scan_setups();
     pthread_t th; pthread_create(&th, NULL, sender, NULL); midi_set_raw(raw, NULL); midi_start(getenv("SW_MIDI"), NULL);
     const char *script = getenv("SW_KEYS"), *shot = getenv("SW_SHOTS"); int fr = 0, nshot = 0, held[BI_COUNT] = {0}; Uint32 rep = 0;     /* (tests: buttons from a string, a picture at each '!') */
     for (int run = 1; run;) { Uint32 t0 = SDL_GetTicks(); SDL_Event e;
@@ -296,8 +357,9 @@ int main(void)
         static const int rk[] = {BI_UP, BI_DOWN, BI_LEFT, BI_RIGHT, BI_L2, BI_R2}; if (t0 > rep) for (int i = 0; i < 6; i++) if (held[rk[i]]) press(rk[i]), rep = t0 + 60;
         if (cap_port >= 0 && cap_n && now_ns() - cap_t > 900000000ull) { int p = cap_port, q = sb.port[p].profile; cap_port = -1; char base[40]; time_t tt = time(NULL); struct tm m; localtime_r(&tt, &m); strftime(base, sizeof base, "Caught %m-%d %H.%M", &m); int k = store(port_dir(p), q >= 0 ? &prof[q] : NULL, base, cap, ncap); char t[60]; snprintf(t, sizeof t, k ? "Kept %d patches" : "Couldn't keep it", k); say(t); scan_patches(); }
         if (setp >= 0 && (sb.port[setp].profile < 0 || !sb.port[setp].here)) setp = -1;
-        if (setp >= 0) { SbProfile *p = &prof[sb.port[setp].profile]; if (setask < p->nset) { uint8_t m[24]; int l = sb_setting(p, p->set[setask++].id, -1, 0, m); emit(NULL, setp, m, l); } }     /* one question a frame */
-        if (atomic_exchange(&web_dirty, 0)) { char keep[SB_PORTS][24]; for (int i = 0; i < sb.nport; i++) snprintf(keep[i], 24, "%s", sb.port[i].profile >= 0 ? prof[sb.port[i].profile].name : ""); setp = -1; sb.nprof = 0; load_profiles(); for (int i = 0; i < sb.nport; i++) { sb.port[i].profile = -1; for (int j = 0; j < sb.nprof; j++) if (keep[i][0] && !strcmp(prof[j].name, keep[i])) sb.port[i].profile = j; } scan_patches(); cur[1] = clampi(cur[1], 0, npat ? npat - 1 : 0); }
+        if (setwait && SDL_GetTicks() > setwait) { setwait = 0; setask = 0; for (int i = 0; i < 128; i++) setv[i] = SB_ASK; }
+        if (setp >= 0 && !setwait) { SbProfile *p = &prof[sb.port[setp].profile]; if (setask < p->nset) { uint8_t m[24]; int l = sb_setting(p, p->set[setask++].id, SB_ASK, 0, m); emit(NULL, setp, m, l); } }     /* one question a frame */
+        if (atomic_exchange(&web_dirty, 0)) { char keep[SB_PORTS][24]; for (int i = 0; i < sb.nport; i++) snprintf(keep[i], 24, "%s", sb.port[i].profile >= 0 ? prof[sb.port[i].profile].name : ""); setp = -1; kb = 0; sb.nprof = 0; load_profiles(); for (int i = 0; i < sb.nport; i++) { sb.port[i].profile = -1; for (int j = 0; j < sb.nprof; j++) if (keep[i][0] && !strcmp(prof[j].name, keep[i])) sb.port[i].profile = j; } scan_patches(); cur[1] = clampi(cur[1], 0, npat ? npat - 1 : 0); }
         draw(); if (job.port >= 0) { char t[96]; gfx_fill(40, 170, 560, 130, BAD); snprintf(t, sizeof t, "Sending to %s: %d of %d", sb.port[job.port].name, job.n, job.of); txt(60, 190, t, BG); fit(t, job.what, 500); txt(60, 220, t, BG); txt(60, 250, "Leave both plugged in and switched on.", BG); }
         if (script && *script && ++fr > 20 && fr % 6 == 0) { char ch = *script++; if (ch == '!') { char p[120]; snprintf(p, sizeof p, "%s%d.ppm", shot ? shot : "/tmp/s", nshot++); FILE *f = fopen(p, "wb"); fprintf(f, "P6 %d %d 255\n", W, H); for (int i = 0; i < W * H; i++) fputc(fb[i] >> 16 & 255, f), fputc(fb[i] >> 8 & 255, f), fputc(fb[i] & 255, f); fclose(f); } else if (ch == 'q') run = 0; else { const char *ks = "udlrabxyLR[]stmf"; const char *q = strchr(ks, ch); if (q) press(q - ks); } }
         if (dirty && SDL_GetTicks() - dirty_t > 2000) save();

@@ -17,5 +17,5 @@ build/switchboard: $(SRC) src/sb.h
 test:
 	mkdir -p build && cc -D_GNU_SOURCE -std=gnu11 -g -fsanitize=address,undefined -w -o build/core_test tests/core_test.c src/sb.c -lm && build/core_test
 	cc -g -O1 $(F) -o build/sw-host $(SRC) $(SDL2) -lm -lpthread
-	python3 tests/app_test.py build/sw-host build/shots && python3 tests/ports_test.py build/sw-host
+	python3 tests/app_test.py build/sw-host build/shots && python3 tests/ports_test.py build/sw-host && python3 tests/rk006_test.py build/sw-host build/shots && python3 tests/grid_test.py build/sw-host build/shots && python3 tests/setup_test.py build/sw-host build/shots
 SDL2 ?= $(firstword $(wildcard /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 /usr/lib/aarch64-linux-gnu/libSDL2-2.0.so.0))
