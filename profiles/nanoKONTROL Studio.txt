@@ -1,0 +1,19 @@
+# Korg nanoKONTROL Studio. Messages as github.com/miklosaubert/nanook (public domain) has them. Not tried on one yet.
+# A scene sent as a patch is only tried out: store it to keep it.
+VERSION 1
+TRACKNAME nanoKONTROL Studio
+#SB MATCH nanoKONTROL Studio
+#SB ROLE CONTROL
+#SB REQUEST F0 42 40 00 01 37 01 00 00 10 F7
+#SB PATCH F0 42 xx 00 01 37
+#SB NAMEAT 11 7
+#SB ACTION Go to scene 1 = F0 42 40 00 01 37 02 00 00 14 00 F7
+#SB ACTION Go to scene 2 = F0 42 40 00 01 37 02 00 00 14 01 F7
+#SB ACTION Go to scene 3 = F0 42 40 00 01 37 02 00 00 14 02 F7
+#SB ACTION Go to scene 4 = F0 42 40 00 01 37 02 00 00 14 03 F7
+#SB ACTION Go to scene 5 = F0 42 40 00 01 37 02 00 00 14 04 F7
+#SB ACTION Store what it plays in scene 1 = F0 42 40 00 01 37 02 00 00 11 00 F7
+#SB ACTION Store what it plays in scene 2 = F0 42 40 00 01 37 02 00 00 11 01 F7
+#SB ACTION Store what it plays in scene 3 = F0 42 40 00 01 37 02 00 00 11 02 F7
+#SB ACTION Store what it plays in scene 4 = F0 42 40 00 01 37 02 00 00 11 03 F7
+#SB ACTION Store what it plays in scene 5 = F0 42 40 00 01 37 02 00 00 11 04 F7
