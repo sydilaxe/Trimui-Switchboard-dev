@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Switchboard's list glyph for MustardOS: two patch cables crossing between rows of sockets -->
+<!-- Switchboard's list glyph for MustardOS: a patch cable plugged into the middle one of three jacks -->
 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">
-  <g fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round">
-    <circle cx="40" cy="15" r="6.500"/>
-    <circle cx="40" cy="65" r="6.500"/>
-    <path d="M14 15 C14 46 66 34 66 65"/>
-    <path d="M66 15 C66 27 58 33 50 37 M30 43 C22 47 14 53 14 65"/>
+  <g fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="13" cy="15" r="7.500"/>
+    <circle cx="67" cy="15" r="7.500"/>
+    <path d="M32.600 19.500 A9 9 0 1 1 47.400 19.500"/>
+    <path d="M40 56 V60 C40 77 14 77 14 60 C14 51 8 49 5 49"/>
   </g>
   <g fill="#ffffff">
-    <circle cx="14" cy="15" r="9"/><circle cx="66" cy="15" r="9"/>
-    <circle cx="14" cy="65" r="9"/><circle cx="66" cy="65" r="9"/>
+    <rect x="37" y="13" width="6" height="13" rx="1.500"/>
+    <path d="M33 25 H47 A3 3 0 0 1 50 28 V44 L46 50 H34 L30 44 V28 A3 3 0 0 1 33 25 Z"/>
+    <rect x="35.500" y="52" width="9" height="6" rx="2"/>
   </g>
 </svg>
