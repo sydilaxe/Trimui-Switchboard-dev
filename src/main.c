@@ -19,6 +19,8 @@
 #include "gfx.h"
 #include "midi.h"
 #include "sb.h"
+#include "appupdate.h"
+#include "update.h"
 #include "web.h"
 #define W 640
 #define H 480
@@ -389,11 +391,11 @@ int main(void)
     if (getenv("SW_WEB")) web_start(atoi(getenv("SW_WEB")));
     load_profiles(); { int n; char *t = (char *)slurp("switchboard.txt", &n); if (t) sb_load(&sb, t), free(t); } scan_patches(); import_all(); scan_patches(); scan_setups();
     pthread_t th, fth; pthread_create(&th, NULL, sender, NULL); pthread_create(&fth, NULL, fx_loop, NULL); midi_set_raw(raw, NULL); midi_start(getenv("SW_MIDI"), NULL);
-    const char *script = getenv("SW_KEYS"), *shot = getenv("SW_SHOTS"); int fr = 0, nshot = 0, held[BI_COUNT] = {0}; Uint32 rep = 0;     /* (tests: buttons from a string, a picture at each '!') */
+    const char *script = getenv("SW_KEYS"), *shot = getenv("SW_SHOTS"); int fr = 0, nshot = 0, held[BI_COUNT] = {0}, again = 0; Uint32 rep = 0;     /* (tests: buttons from a string, a picture at each '!') */
     for (int run = 1; run;) { Uint32 t0 = SDL_GetTicks(); SDL_Event e;
         pthread_mutex_lock(&mu); look_ports();
         while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT) run = 0; else if (e.type == SDL_RENDER_TARGETS_RESET) reset = 1; else if (e.type == SDL_RENDER_DEVICE_RESET) reset = 2; else if (e.type == SDL_JOYDEVICEADDED) bi_open_joysticks();
-            BiEvent ev[8]; int n = bi_event(&e, ev, 8); for (int i = 0; i < n; i++) if (ev[i].type == BI_EV_BUTTON) { held[ev[i].button] = ev[i].down; if (!ev[i].down) continue; if (ev[i].button == BI_MENU) { if (job.port < 0) run = 0; } else press(ev[i].button), rep = t0 + 350; } }
+            BiEvent ev[8]; int n = bi_event(&e, ev, 8); for (int i = 0; i < n; i++) if (ev[i].type == BI_EV_BUTTON) { held[ev[i].button] = ev[i].down; if (!ev[i].down) continue; if (ev[i].button == BI_MENU) { if (job.port < 0) run = 0; } else if (!upd_key(ev[i].button)) press(ev[i].button), rep = t0 + 350; } }
         static const int rk[] = {BI_UP, BI_DOWN, BI_LEFT, BI_RIGHT, BI_L2, BI_R2}; if (t0 > rep) for (int i = 0; i < 6; i++) if (held[rk[i]]) press(rk[i]), rep = t0 + 60;
         if (cap_port >= 0 && cap_n && now_ns() - cap_t > 900000000ull) { int p = cap_port, q = sb.port[p].profile; cap_port = -1; char base[40]; time_t tt = time(NULL); struct tm m; localtime_r(&tt, &m); strftime(base, sizeof base, "Caught %m-%d %H.%M", &m); int k = store(port_dir(p), q >= 0 ? &prof[q] : NULL, base, cap, ncap); char t[60]; snprintf(t, sizeof t, k ? "Kept %d patches" : "Couldn't keep it", k); say(t); scan_patches(); }
         if (setp >= 0 && (sb.port[setp].profile < 0 || !sb.port[setp].here)) setp = -1;
@@ -403,10 +405,12 @@ int main(void)
         { int live = 0; for (int i = 0; i < sb.nroute; i++) live |= sb.route[i].on && sb_fx_on(&sb.route[i]); atomic_store(&fx_live, live); }
         pthread_mutex_unlock(&mu);      /* drawing takes a while, and notes don't wait for it: at worst a word on the screen is a frame old */
         draw(); int jp = job.port; if (jp >= 0) { char t[96]; gfx_fill(40, 170, 560, 130, BAD); snprintf(t, sizeof t, "Sending to %s: %d of %d", sb.port[jp].name, job.n, job.of); txt(60, 190, t, BG); fit(t, job.what, 500); txt(60, 220, t, BG); txt(60, 250, "Leave both plugged in and switched on.", BG); }
+        upd_draw(INK, DIM, ACC, BG);
         pthread_mutex_lock(&mu);
-        if (script && *script && ++fr > 20 && fr % 6 == 0) { char ch = *script++; if (ch == '!') { char p[120]; snprintf(p, sizeof p, "%s%d.ppm", shot ? shot : "/tmp/s", nshot++); FILE *f = fopen(p, "wb"); fprintf(f, "P6 %d %d 255\n", W, H); for (int i = 0; i < W * H; i++) fputc(fb[i] >> 16 & 255, f), fputc(fb[i] >> 8 & 255, f), fputc(fb[i] & 255, f); fclose(f); } else if (ch == 'q') run = 0; else { const char *ks = "udlrabxyLR[]stmf"; const char *q = strchr(ks, ch); if (q) press(q - ks); } }
+        if (upd_tick(SDL_GetTicks(), job.port >= 0 || sqn || cap_port >= 0 || kb || asking || edit >= 0 || setp >= 0)) run = 0, again = RELAUNCH_STATUS;
+        if (script && *script && ++fr > 20 && fr % 6 == 0) { char ch = *script++; if (ch == '!') { char p[120]; snprintf(p, sizeof p, "%s%d.ppm", shot ? shot : "/tmp/s", nshot++); FILE *f = fopen(p, "wb"); fprintf(f, "P6 %d %d 255\n", W, H); for (int i = 0; i < W * H; i++) fputc(fb[i] >> 16 & 255, f), fputc(fb[i] >> 8 & 255, f), fputc(fb[i] & 255, f); fclose(f); } else if (ch == 'q') run = 0; else { const char *ks = "udlrabxyLR[]stmf"; const char *q = strchr(ks, ch); if (q && !upd_key(q - ks)) press(q - ks); } }
         static char st[65536]; int sn = 0; if (dirty && SDL_GetTicks() - dirty_t > 2000) sn = sb_save(&sb, st, sizeof st), dirty = 0;
         pthread_mutex_unlock(&mu); if (sn && (sn < 0 || !spill("switchboard.txt", st, sn))) say("Couldn't save the settings"), touch();       /* the card may be slow: not while notes wait */
         present(); Uint32 d = SDL_GetTicks() - t0; if (d < 25) SDL_Delay(25 - d); }
-    atomic_store(&fx_stop, 1); pthread_join(fth, NULL); web_stop(); pthread_mutex_lock(&mu); for (int r = 0; r < sb.nroute; r++) sb_route_flush(&sb, r); if (dirty) save(); pthread_mutex_unlock(&mu); SDL_Delay(30); midi_stop(); bi_switch_close(); SDL_Quit(); return 0;
+    upd_finish(); atomic_store(&fx_stop, 1); pthread_join(fth, NULL); web_stop(); pthread_mutex_lock(&mu); for (int r = 0; r < sb.nroute; r++) sb_route_flush(&sb, r); if (dirty) save(); pthread_mutex_unlock(&mu); SDL_Delay(30); midi_stop(); bi_switch_close(); SDL_Quit(); return again;
 }

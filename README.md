@@ -1,4 +1,4 @@
-# Switchboard 0.3
+# Switchboard 0.3.1
 Manages MIDI devices from a TrimUI Brick, Hammer or Brick Pro on MustardOS: routes, patches, songs, device settings and service files. **Not yet run on a Brick or with a real synth.**
 
 | Page (L1 / R1) | |
@@ -35,5 +35,9 @@ They follow the first MIDI clock that comes in, with the bar from Start, or else
 
 **Profiles** (`profiles/*.txt`) are Hapax instrument definitions; lines starting `#SB` are Switchboard's and are comments to the Hapax. Installing a new version replaces the profiles that come with it: keep changed ones under another name.
 
+**Updates.** A few seconds after it starts, with Wi-Fi on, Switchboard asks GitHub whether there is a newer release (five times at most, a minute apart). If there is, a box offers it: A gets it while you go on playing, B leaves it for the next start. When it is in, A starts it, or it starts the next time you open the app. A download that breaks off or is damaged changes nothing. Your settings, setups, imports and patches stay, and patches you deleted stay deleted; the profiles that come with it are replaced. `launch.sh` is replaced too, with anything you changed in it. To stop the looking, add `export SW_UPDATE=0` to `launch.sh`. It needs the right date on the Brick.
+
+To release: set the version in `src/update_app.h` and in the first line here, merge, then run the *build* workflow with `v` and that number. The package's and the folder's names must stay as they are.
+
 Two of the same device are told apart by the order they appear, not by socket. Install: copy `Switchboard-mustardos.muxapp` to `ARCHIVE` on SD1, then Applications > Archive Manager. Build: `pip install ziglang`, `make package`; tests in `tests/`.
-GPL-3.0-or-later. Profiles made from github.com/pencilresearch/midi are CC BY-SA 4.0. brickio's midi.c is changed: 48 ports, 64 KB of waiting output.
+GPL-3.0-or-later. HTTPS by Mbed TLS (Apache-2.0). Profiles made from github.com/pencilresearch/midi are CC BY-SA 4.0. brickio's midi.c is changed: 48 ports, 64 KB of waiting output.
