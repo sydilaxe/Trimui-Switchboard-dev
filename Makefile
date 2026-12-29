@@ -9,6 +9,7 @@ package: build/switchboard
 	cp build/switchboard vendor/templates/mustardos/*.sh vendor/tools/sysinfo.sh $(M)/ && cp profiles/*.txt $(M)/profiles/ && cp glyph/switchboard.svg $(M)/glyph/
 	cp "editor/Switchboard Editor.html" $(M)/
 	cp -R presets/brick/patches presets/brick/service $(M)/
+	mkdir -p $(M)/templates && cp presets/README.md presets/*/*chart.md presets/*/*.txt $(M)/templates/
 	sed -i 's/^APP=.*/APP=switchboard/; s/^# ICON: .*/# ICON: switchboard/; s/^# GRID: .*/# GRID: Switchboard/' $(M)/launch.sh $(M)/mux_launch.sh
 	chmod +x $(M)/*.sh $(M)/switchboard && cd build/mux && zip -qr -FS ../Switchboard-mustardos.muxapp Switchboard
 build/switchboard: $(SRC) src/sb.h

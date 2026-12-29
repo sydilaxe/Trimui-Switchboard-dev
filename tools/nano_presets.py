@@ -189,10 +189,10 @@ def main(repos):
         for dev,which,sc in banks:
             assert len(sc)==(5 if dev is KS else 8);n=dev['size'];nsc+=len(sc);u=used[which]=set()
             save(f"{here}/{app}/{app}, {which}.{dev['ext']}_set".replace(', ',' '),head(dev,b'ScnS',len(sc)*(n+32),len(sc))+b''.join(head(dev,b'ScnD',n,1)+bytes(s.d) for s in sc));st=b''.join(dump(dev,s.d)+msg(dev,0x11,i) for i,s in enumerate(sc))
-            save(f"{here}/{app}/{app} {which}, store all.syx".replace(', ',' '),st);save(f"{here}/brick/service/{dev['name']}/{app} {which} store all.syx",st)
+            save(f"{here}/{app}/{app} {which}, store all.syx".replace(', ',' '),st);save(f"{here}/brick/service/{dev['name']}/{app}{'' if dev is KS else ' alone' if 'alone' in which else ' together'} - all {len(sc)}.syx",st)
             assert len({bytes(s.d[12:]) for s in sc})==len(sc),(app,which,'two scenes alike')
             for i,s in enumerate(sc):
-                assert len(s.d)==n;nm=re.sub('[^A-Za-z0-9 -]','',s.name);save(f"{here}/brick/patches/{dev['name']}/{app}{'' if dev is KS else ' alone' if 'alone' in which else ' with'} {i+1} {nm}.syx",dump(dev,s.d));seen=set()
+                assert len(s.d)==n;nm=re.sub('[^A-Za-z0-9 -]','',s.name);save(f"{here}/brick/patches/{dev['name']}/{app}{'' if dev is KS else ' alone' if 'alone' in which else ' together'} {i+1} {nm}.syx",dump(dev,s.d));seen=set()
                 for w,what,k,num,ch,v in s.rows:
                     if w in seen:print('twice',app,s.name,w);bad+=1
                     seen.add(w)
