@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Publish a GitHub release with this tag (e.g. v0.6). Leave empty to just build."
+        description: "Publish a GitHub release with this tag (e.g. v0.3.1). Leave empty to just build."
         required: false
         default: ""
 
@@ -30,11 +30,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: The release tag is the version in the README
-        if: env.RELEASE_TAG != ''
+      - name: One version in the README, the updater and the release tag
         run: |
           v=$(sed -n '1s/^# Switchboard //p' README.md)
-          case "$RELEASE_TAG" in "v$v"|"v$v".*) ;; *) echo "::error::the tag is $RELEASE_TAG but README.md says $v"; exit 1;; esac
+          a=$(sed -n 's/^#define APP_VERSION "\(.*\)"$/\1/p' src/update_app.h)
+          [ "$a" = "$v" ] || { echo "::error::README.md says $v, src/update_app.h $a"; exit 1; }
+          case "$RELEASE_TAG" in ""|"v$v") ;; *) echo "::error::the tag is $RELEASE_TAG, the version $v"; exit 1;; esac
       - name: Build
         run: |
           pip install ziglang==0.17.1
@@ -50,7 +51,7 @@ jobs:
             echo "::error::the binary needs a glibc newer than 2.28"; exit 1
           fi
           unzip -Z1 $m > build/list; unzip -Zl $m > build/kinds
-          for f in switchboard launch.sh mux_launch.sh wake_screen.sh sysinfo.sh glyph/switchboard.svg; do
+          for f in switchboard launch.sh mux_launch.sh wake_screen.sh sysinfo.sh glyph/switchboard.svg cacert.pem LICENSE LICENSE-mbedtls.txt; do
             grep -qx "Switchboard/$f" build/list || { echo "::error::no $f in the package"; exit 1; }
           done
           unzip -p $m Switchboard/switchboard | cmp - $b
@@ -74,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update -q && sudo apt-get install -qy libsdl2-2.0-0
-      - run: make test
+      - run: make -k -j3 test
 
   release:
     name: Publish release
@@ -97,5 +98,5 @@ jobs:
             gh release upload "$RELEASE_TAG" $files --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$RELEASE_TAG" $files --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Switchboard $RELEASE_TAG" \
-              --notes "Copy \`Switchboard-mustardos.muxapp\` to \`ARCHIVE\` on SD1, then Applications > Archive Manager."
+              --notes "Copy \`Switchboard-mustardos.muxapp\` to \`ARCHIVE\` on SD1, then Applications > Archive Manager. Later versions are offered by the app itself, with Wi-Fi on."
           fi
