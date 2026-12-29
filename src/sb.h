@@ -16,12 +16,16 @@ typedef enum { SB_R_ANY, SB_R_SEQ, SB_R_PLAYER, SB_R_CONTROL, SB_R_SYNTH, SB_R_S
 extern const char *const sb_role_names[SB_R_COUNT];
 
 typedef struct { uint8_t kind; /* 0 CC, 1 NRPN, 2 SysEx (written from CC a) */ uint8_t a, b, wide; int lo, hi, def; char name[24]; uint8_t tpl[24], ntpl; } SbMap;
-typedef struct { uint8_t id; uint16_t lo, hi, def; char name[28]; } SbSetting;    /* a setting inside the device, by its number */
+#define SB_ASK (-9999)
+typedef struct { uint8_t id, keepout; int16_t lo, hi, def; char name[28]; } SbSetting;    /* a setting inside the device, by its number; keepout: not kept in a setup */
+typedef struct { uint64_t id[2]; int16_t val; char name[28]; } SbChoice;     /* a value with a name, for the settings whose bits are set */
+typedef struct { char name[36]; uint8_t msg[24], n; } SbAction;               /* something the device does when told */
 typedef struct {
     char name[24], match[24]; SbRole role; int chan; /* 0..15, -1 not given */
     SbMap map[SB_MAPS]; int nmap;
     uint8_t req[24]; int nreq;     /* asks the device for the patch it plays */
     uint8_t pat[24]; int npat;     /* a patch's first message begins so: the messages after it are the same patch */
+    SbChoice choice[64]; int nchoice; SbAction action[24]; int naction;
     SbSetting set[128]; int nset; uint8_t wr[24], rd[24]; int nwr, nrd;    /* how to write one and to ask for one */
     int gap_ms;                    /* rest between SysEx messages */
     int name_at, name_len;         /* where a dump keeps its name (ASCII), len 0: nowhere */
@@ -70,7 +74,8 @@ void sb_song_go(Sb *, int song);                            /* now */
 int  sb_shape(const SbRoute *, int v);
 int  sb_control(const Sb *, int prof, int chan, int cc, int v, uint8_t *out);   /* a CC in this device's words; bytes, 0: plain CC */
 
-int  sb_setting(const SbProfile *, int id, int v, int unit, uint8_t *out);        /* v -1: asks */
+int  sb_setting(const SbProfile *, int id, int v, int unit, uint8_t *out);        /* v SB_ASK: asks */
+const SbChoice *sb_choice(const SbProfile *, int id, int v, int step);      /* the one for v (step 0), or the next one along; NULL: no choices, or v isn't one */
 int  sb_setting_heard(const SbProfile *, const uint8_t *b, int n, int *v);         /* the id a reply is about, or -1 */
 
 /* one port's bytes into whole messages (running status, real time between bytes) */

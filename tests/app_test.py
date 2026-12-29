@@ -10,7 +10,7 @@ for n in('hapax','synth'):
     a,b=pty.openpty();tty.setraw(a);tty.setraw(b);os.symlink(os.ttyname(b),f'{d}/dev/{n}');m.append(a);m.append(b)
 H,S=m[0],m[2]
 # new route, To -> next port... : x opens the editor; field To, then On
-keys='!'+'x'+'!'+'b'+'y'+'!'+'R'+'!'+'r'*1+'dd'+'a'+'!'+'x'+'!'
+keys='b!'+'x'+'!'+'b'+'y'+'!'+'R'+'!'+'r'*1+'dd'+'a'+'!'+'x'+'!'
 env=dict(os.environ,SDL_VIDEODRIVER='dummy',SW_WINDOWED='1',SW_MIDI=d+'/dev/*',SW_KEYS=keys+'t'*0,SW_SHOTS=out+'/s')
 p=subprocess.Popen([exe],cwd=d,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
 def rd(fd,t):

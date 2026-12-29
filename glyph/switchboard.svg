@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Switchboard's list glyph for MustardOS: a five-pin MIDI plug, end on -->
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">
+  <g fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="40" cy="40" r="32"/>
+    <path d="M33 71 V63 H47 V71"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="20.500" cy="41" r="4.500"/><circle cx="26.200" cy="27.200" r="4.500"/><circle cx="40" cy="21.500" r="4.500"/><circle cx="53.800" cy="27.200" r="4.500"/><circle cx="59.500" cy="41" r="4.500"/>
+  </g>
+</svg>
