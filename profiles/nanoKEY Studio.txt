@@ -1,0 +1,26 @@
+# Korg nanoKEY Studio. Same messages as the nanoKONTROL Studio's, under its own number 36. Not tried on one yet.
+# A scene sent as a patch is only tried out: store it to keep it.
+VERSION 1
+TRACKNAME nanoKEY Studio
+#SB MATCH nanoKEY Studio
+#SB ROLE CONTROL
+#SB GAP 400
+#SB REQUEST F0 42 40 00 01 36 01 00 00 10 F7
+#SB PATCH F0 42 xx 00 01 36
+#SB NAMEAT 11 7
+#SB ACTION Go to scene 1 = F0 42 40 00 01 36 02 00 00 14 00 F7
+#SB ACTION Go to scene 2 = F0 42 40 00 01 36 02 00 00 14 01 F7
+#SB ACTION Go to scene 3 = F0 42 40 00 01 36 02 00 00 14 02 F7
+#SB ACTION Go to scene 4 = F0 42 40 00 01 36 02 00 00 14 03 F7
+#SB ACTION Go to scene 5 = F0 42 40 00 01 36 02 00 00 14 04 F7
+#SB ACTION Go to scene 6 = F0 42 40 00 01 36 02 00 00 14 05 F7
+#SB ACTION Go to scene 7 = F0 42 40 00 01 36 02 00 00 14 06 F7
+#SB ACTION Go to scene 8 = F0 42 40 00 01 36 02 00 00 14 07 F7
+#SB ACTION Store what it plays in scene 1 = F0 42 40 00 01 36 02 00 00 11 00 F7
+#SB ACTION Store what it plays in scene 2 = F0 42 40 00 01 36 02 00 00 11 01 F7
+#SB ACTION Store what it plays in scene 3 = F0 42 40 00 01 36 02 00 00 11 02 F7
+#SB ACTION Store what it plays in scene 4 = F0 42 40 00 01 36 02 00 00 11 03 F7
+#SB ACTION Store what it plays in scene 5 = F0 42 40 00 01 36 02 00 00 11 04 F7
+#SB ACTION Store what it plays in scene 6 = F0 42 40 00 01 36 02 00 00 11 05 F7
+#SB ACTION Store what it plays in scene 7 = F0 42 40 00 01 36 02 00 00 11 06 F7
+#SB ACTION Store what it plays in scene 8 = F0 42 40 00 01 36 02 00 00 11 07 F7
