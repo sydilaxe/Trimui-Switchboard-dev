@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,7 @@
 #define GOOD 0x5fc48f
 #define BAD 0xe8604c
 static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
-static Sb sb; static SbProfile prof[SB_PROFILES]; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static Sb sb; static SbProfile prof[SB_PROFILES]; static pthread_mutex_t mu;     /* (in main: whoever holds it runs at the most urgent waiter's priority) */
 /* ------------------------------------------------------------ devices <-> ports */
 static SbParse ps[SB_PORTS]; static int dev_of[SB_PORTS]; static atomic_uint act_in[SB_PORTS], act_out[SB_PORTS];
 static struct { char t[72]; uint32_t c; } mon[64]; static int nmon; static int mon_hold, mon_clock;
@@ -84,6 +85,20 @@ static void raw(int dev, const uint8_t *b, int n, uint64_t t, void *ud)
     (void)ud; pthread_mutex_lock(&mu); look_ports();
     for (int p = 0; p < sb.nport; p++) if (dev_of[p] == dev) { cur_port = p; cur_t = t; sb_feed(&ps[p], b, n, got, NULL); break; }
     pthread_mutex_unlock(&mu);
+}
+/* the effects' own thread: a look every millisecond, only while a route has one */
+static atomic_int fx_live, fx_stop;
+static void *fx_loop(void *ud)
+{
+    (void)ud; struct sched_param sp = {.sched_priority = 30}; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);      /* (below brickio's reader) */
+    struct timespec w; clock_gettime(CLOCK_MONOTONIC, &w);
+    while (!atomic_load(&fx_stop)) {
+        w.tv_nsec += atomic_load(&fx_live) ? 1000000 : 10000000; if (w.tv_nsec >= 1000000000) w.tv_nsec -= 1000000000, w.tv_sec++;
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &w, NULL); if (!atomic_load(&fx_live)) { clock_gettime(CLOCK_MONOTONIC, &w); continue; }
+        pthread_mutex_lock(&mu); uint64_t t = now_ns(); sb_fx_run(&sb, t); pthread_mutex_unlock(&mu);
+        if (t > (uint64_t)w.tv_sec * 1000000000ull + w.tv_nsec + 20000000ull) clock_gettime(CLOCK_MONOTONIC, &w);     /* held up: no rush to catch up */
+    }
+    return NULL;
 }
 /* ------------------------------------------------------------ patches: files in patches/<device>/ */
 typedef struct { char dev[32], name[64]; int svc; } Pat; static Pat pat[2000]; static int npat; static char note[80]; static Uint32 note_t;
@@ -183,7 +198,7 @@ static int setup_save(const char *name) { static char t[65536]; char p[80]; int 
 static int grid = 1, gx, gy;     /* ROUTES as a grid: from each row's port, to each column's */
 static int grid_ports(uint8_t *v) { int n = 0; for (int i = 0; i < sb.nport; i++) { int k = sb.port[i].here; for (int j = 0; j < sb.nroute && !k; j++) k = sb.route[j].src == i || sb.route[j].dst == i; if (k) v[n++] = i; } return n; }
 static int grid_cell(int a, int b, int *first, int *plain) { int on = 0, all = 0; *first = -1; *plain = 1; for (int i = 0; i < sb.nroute; i++) { SbRoute *q = &sb.route[i]; if (q->src != a || q->dst != b) continue; all++; if (*first < 0 || (q->on && !sb.route[*first].on)) *first = i; if (q->on) on++;
-    if (q->on && ((q->types | SB_SYSEX) != SB_ALL || q->chans != 0xffff || q->chan >= 0 || q->transpose || q->lo || q->hi != 127 || q->from >= 0)) *plain = 0; } return on ? on : all ? -1 : 0; }     /* routes on, -1: only ones that are off */
+    if (q->on && ((q->types | SB_SYSEX) != SB_ALL || q->chans != 0xffff || q->chan >= 0 || q->transpose || q->lo || q->hi != 127 || q->from >= 0 || sb_fx_on(q))) *plain = 0; } return on ? on : all ? -1 : 0; }     /* routes on, -1: only ones that are off */
 static Uint32 setwait; static int kb, kbx, kby, kbn; static char kbt[33], kbwhat[40]; enum { KB_SETUP = 1, KB_PATCH, KB_SONG, KB_WHOLE, KB_REWHOLE };
 static const char *const kbk[4] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ+-_ ", "0123456789"};
 static void kb_open(int why, const char *what, const char *was) { kb = why; kbx = kby = 0; snprintf(kbwhat, sizeof kbwhat, "%s", what); snprintf(kbt, sizeof kbt, "%.32s", was); kbn = strlen(kbt); }
@@ -199,11 +214,31 @@ static void field(int r, int f, char *o)
     case F_CHAN: if (q->chan < 0) strcpy(o, "as it comes"); else sprintf(o, "%d", q->chan + 1); break; case F_TRANS: sprintf(o, "%+d", q->transpose); break; case F_LO: sprintf(o, "%d", q->lo); break; case F_HI: sprintf(o, "%d", q->hi); break;
     case F_FROM: ctl_name(q->from, o); break; case F_TO: ctl_name(q->to, o); break; case F_CURVE: sprintf(o, "%+d", q->curve); break; default: strcpy(o, q->types & fbit[f] ? "pass" : "stop"); }
 }
+/* after a route's own fields: its three effects, each with its settings, and the tempo they go by */
+enum { FK_ROUTE, FK_TYPE, FK_PARAM, FK_TEMPO };
+static int fcount(int r) { int n = F_COUNT + SB_FXS + 1; for (int i = 0; i < SB_FXS; i++) n += sb_fx_params(sb.route[r].fx[i].type); return n; }
+static int fkind(int r, int f, int *slot, int *par)
+{
+    *slot = *par = 0; if (f < F_COUNT) return FK_ROUTE; f -= F_COUNT;
+    for (int i = 0; i < SB_FXS; i++) { int n = sb_fx_params(sb.route[r].fx[i].type); *slot = i; if (!f) return FK_TYPE; if (f <= n) { *par = f - 1; return FK_PARAM; } f -= n + 1; }
+    return FK_TEMPO;
+}
+static void fshow(int r, int f, char *name, char *o)
+{
+    int s, p, k = fkind(r, f, &s, &p); SbFx *x = &sb.route[r].fx[s];
+    if (k == FK_ROUTE) { strcpy(name, fn[f]); field(r, f, o); } else if (k == FK_TYPE) { sprintf(name, "Effect %d", s + 1); strcpy(o, sb_fx_name(x->type)); }
+    else if (k == FK_PARAM) { snprintf(name, 60, "   %s", sb_fx_param(x->type, p)); sb_fx_text(x, p, o, 60); }
+    else { strcpy(name, "Tempo for effects"); if (sb_fx_external(&sb)) strcpy(o, "following the clock"); else sprintf(o, "%d", sb.bpm ? sb.bpm : 120); }
+}
 static int wrap(int v, int n) { return n ? (v % n + n) % n : 0; }
 static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 static void turn(int r, int f, int d)
 {
-    SbRoute *q = &sb.route[r]; sb_route_flush(&sb, r);
+    SbRoute *q = &sb.route[r]; int s, p, kind = fkind(r, f, &s, &p);
+    if (kind == FK_TYPE) { sb_fx_type(&sb, r, s, wrap(q->fx[s].type + (d > 0 ? 1 : -1), SB_FX_COUNT)); return; }
+    if (kind == FK_PARAM) { q->fx[s].p[p] = sb_fx_clamp(q->fx[s].type, p, q->fx[s].p[p] + d); return; }       /* as it plays */
+    if (kind == FK_TEMPO) { sb_fx_tempo(&sb, (sb.bpm ? sb.bpm : 120) + d, now_ns()); return; }
+    sb_route_flush(&sb, r);
     switch (f) { case F_SRC: q->src = wrap(q->src + d, sb.nport); break; case F_DST: q->dst = wrap(q->dst + d, sb.nport); break; case F_ON: q->on ^= 1; q->looped = 0; break; case F_CHAN: q->chan = wrap(q->chan + 1 + d, 17) - 1; break;
     case F_TRANS: q->transpose = clampi(q->transpose + d, -60, 60); break; case F_LO: q->lo = clampi(q->lo + d, 0, q->hi); break; case F_HI: q->hi = clampi(q->hi + d, q->lo, 127); break;
     case F_FROM: q->from = wrap(q->from + 1 + d, 131) - 1; if (q->from >= 0 && q->to < 0) q->to = 11; break; case F_TO: q->to = wrap((q->to < 0 ? 0 : q->to) + d, 130); break; case F_CURVE: q->curve = clampi(q->curve + d * 5, -100, 100); break; default: q->types ^= fbit[f]; }
@@ -219,7 +254,9 @@ static void draw(void)
     gfx_clear(BG); int x = 16; for (int i = 0; i < PG_N; i++) { int w = gfx_text_w(pgn[i], FONT_SMALL); if (i == page) gfx_fill(x - 6, 8, w + 12, 28, ACC); txt(x, 12, pgn[i], i == page ? BG : DIM); x += w + 26; }
     int here = 0; for (int i = 0; i < sb.nport; i++) here += sb.port[i].here; char t[128], a[64], b[64]; snprintf(t, sizeof t, "%d ports", here); txt(W - 16 - gfx_text_w(t, FONT_SMALL), 12, t, here ? GOOD : DIM);
     const char *help = "";
-    if (page == PG_ROUTES && edit >= 0) { SbRoute *q = &sb.route[edit]; (void)q; int top = list_top(efield, F_COUNT, 12); for (int i = 0; i < 12 && top + i < F_COUNT; i++) { int f = top + i, y = 56 + i * 31; bar(y, f == efield); txt(28, y, fn[f], DIM); field(edit, f, a); fit(b, a, 330); txt(270, y, b, INK); } help = "LEFT/RIGHT change   L2/R2 by ten   B back"; }
+    if (page == PG_ROUTES && edit >= 0) { SbRoute *q = &sb.route[edit]; int all = fcount(edit), top, sl, pa; if (efield >= all) efield = all - 1; top = list_top(efield, all, 11); snprintf(t, sizeof t, "%.30s  ->  %.30s", sb.port[q->src].name, sb.port[q->dst].name); fit(a, t, 600); txt(16, 48, a, ACC);
+        for (int i = 0; i < 11 && top + i < all; i++) { int f = top + i, y = 80 + i * 31, k = fkind(edit, f, &sl, &pa); char nm[64]; bar(y, f == efield); fshow(edit, f, nm, a); txt(28, y, nm, k == FK_TYPE ? INK : DIM); fit(b, a, 330); txt(270, y, b, k == FK_TYPE && q->fx[sl].type ? ACC : INK); }
+        help = fkind(edit, efield, &sl, &pa) == FK_PARAM && sb_fx_can_learn(&q->fx[sl], pa) ? "LEFT/RIGHT change   hold a chord, A learns it   B back" : "LEFT/RIGHT change   L2/R2 by ten   B back"; }
     else if (page == PG_ROUTES && grid) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); gx = clampi(gx, 0, nv ? nv - 1 : 0); gy = clampi(gy, 0, nv ? nv - 1 : 0); if (!nv) txt(28, 80, "Plug a MIDI device or hub into the top port.", INK);
         int top = list_top(gy, nv, 10), left = list_top(gx, nv, 11);
         if (nv) txt(16, 48, "FROM", DIM), txt(180, 48, "TO", DIM);
@@ -227,11 +264,11 @@ static void draw(void)
         for (int j = 0; j < 10 && top + j < nv; j++) { int y = 72 + j * 32, a0 = v[top + j]; gfx_fill(12, y, 200, 30, top + j == gy ? 0x33414a : PANEL); lamp(24, y + 14, act_in[a0], sb.port[a0].here); sprintf(t, "%d ", top + j + 1); strcat(t, sb.port[a0].name); fit(a, t, 170); txt(36, y + 7, a, !sb.port[a0].here ? DIM : top + j == gy ? ACC : INK);
             for (int i = 0; i < 11 && left + i < nv; i++) { int b0 = v[left + i], f, pl, k = grid_cell(a0, b0, &f, &pl), x = 214 + i * 38, me = left + i == gx && top + j == gy; gfx_fill(x, y, 36, 30, me ? INK : left + i == gx || top + j == gy ? 0x33414a : PANEL); if (me) gfx_fill(x + 2, y + 2, 32, 26, PANEL);
                 if (k > 0) { gfx_fill(x + 7, y + 6, 22, 18, ACC); if (!pl) gfx_fill(x + 11, y + 10, 14, 10, PANEL); if (k > 1) { sprintf(t, "%d", k); txt(x + 18 - gfx_text_w(t, FONT_SMALL) / 2, y + 7, t, pl ? BG : ACC); } } else if (k < 0) gfx_fill(x + 11, y + 13, 14, 4, sb.route[f].looped ? BAD : DIM); else if (a0 == b0) gfx_fill(x + 17, y + 14, 2, 2, 0x4a555d); } }
-        if (nv) { char c[64]; fit(a, sb.port[v[gy]].name, 250); fit(c, sb.port[v[gx]].name, 250); snprintf(t, sizeof t, "%s  ->  %s", a, c); txt(16, 402, t, ACC); } help = "A on/off  X its details  B as a list"; }
+        if (nv) { char c[64]; fit(a, sb.port[v[gy]].name, 250); fit(c, sb.port[v[gx]].name, 250); snprintf(t, sizeof t, "%s  ->  %s", a, c); txt(16, 402, t, ACC); } help = "A on/off  X its details  Y effects  B as a list"; }
     else if (page == PG_ROUTES) { if (!sb.nroute) { txt(28, 80, here ? "No routes yet. A makes the first." : "Plug a MIDI device or hub into the top port.", INK); }
         int top = list_top(cur[0], sb.nroute, 12); for (int i = 0; i < 12 && top + i < sb.nroute; i++) { SbRoute *q = &sb.route[top + i]; int y = 56 + i * 31; bar(y, top + i == cur[0]); lamp(32, y + 9, act_in[q->src], sb.port[q->src].here); uint32_t c = q->on ? INK : DIM;
             fit(a, sb.port[q->src].name, 170); txt(46, y, a, c); txt(224, y, q->looped ? "LOOP" : q->on ? " -> " : "  x ", q->looped ? BAD : q->on ? ACC : DIM); lamp(282, y + 9, act_out[q->dst], sb.port[q->dst].here); fit(a, sb.port[q->dst].name, 170); txt(296, y, a, c);
-            *t = 0; if (q->chan >= 0) sprintf(t + strlen(t), "ch%d ", q->chan + 1); if (q->transpose) sprintf(t + strlen(t), "%+d ", q->transpose); if (q->from >= 0) strcat(t, "shaped"); fit(b, t, 140); txt(480, y, b, ACC); }
+            *t = 0; if (q->chan >= 0) sprintf(t + strlen(t), "ch%d ", q->chan + 1); if (q->transpose) sprintf(t + strlen(t), "%+d ", q->transpose); if (q->from >= 0) strcat(t, "shaped "); for (int j = 0; j < SB_FXS; j++) if (q->fx[j].type) strcat(t, sb_fx_name(q->fx[j].type)), strcat(t, " "); fit(b, t, 140); txt(480, y, b, ACC); }
         help = "A edit  X new  Y on/off  SELECT remove  B grid"; }
     else if (page == PG_PATCHES) { if (!npat) txt(28, 80, "Put .syx files in this app's import folder,", INK), txt(28, 108, "or press X to catch one from a synth.", INK);
         int top = list_top(cur[1], npat, 11); for (int i = 0; i < 11 && top + i < npat; i++) { Pat *p = &pat[top + i]; int y = 56 + i * 31; bar(y, top + i == cur[1]); fit(a, p->dev, 150); txt(28, y, a, DIM); snprintf(t, sizeof t, "%.*s", (int)strlen(p->name) - 4, p->name); fit(b, t, p->svc ? 300 : 400); txt(200, y, b, INK); if (p->svc) txt(530, y, "SERVICE", BAD); }
@@ -286,7 +323,7 @@ static void press(int k)     /* (locked) */
             if (was == 6) { mkdir("setups/_deleted", 0755); snprintf(q, sizeof q, "setups/_deleted/%s", nm); say(rename(p, q) ? "Couldn't delete it" : "Moved to setups/_deleted"); scan_setups(); cur[page] = clampi(c, 0, nsetup ? nsetup - 1 : 0); return; }
             int n; char *f = (char *)slurp(p, &n); if (!f || strncmp(f, "switchboard\t1", 13)) { free(f); say("That file isn't a setup"); return; }
             if (strcmp(nm, "Before loading.txt") && !setup_save("Before loading.txt")) { free(f); say("Couldn't keep the present one: not loaded"); return; }
-            for (int i = 0; i < sb.nroute; i++) sb_route_flush(&sb, i); sb.nroute = sb.nsong = 0; sb.now_song = sb.next_song = -1; edit = setp = -1; gx = gy = cur[PG_ROUTES] = cur[PG_SONGS] = 0; for (int i = 0; i < sb.nport; i++) sb.port[i].role = 0;
+            for (int i = 0; i < sb.nroute; i++) sb_route_flush(&sb, i); sb.nroute = sb.nsong = sb.bpm = 0; sb.now_song = sb.next_song = -1; edit = setp = -1; gx = gy = cur[PG_ROUTES] = cur[PG_SONGS] = 0; for (int i = 0; i < sb.nport; i++) sb.port[i].role = 0;
             sb_load(&sb, f); free(f); touch(); char t[90]; snprintf(t, sizeof t, "Loaded. Routes: %d, songs: %d", sb.nroute, sb.nsong); say(t); for (int i = 0; i < nsetup; i++) if (!strcmp(setup[i], nm)) cur[page] = i; return; }
         if (page == PG_ROUTES && c < sb.nroute) sb_route_remove(&sb, c), cur[0] = clampi(c, 0, sb.nroute ? sb.nroute - 1 : 0), touch();
         else if (page == PG_SONGS && c < sb.nsong) { memmove(&sb.song[c], &sb.song[c + 1], (--sb.nsong - c) * sizeof *sb.song); sb.now_song = sb.next_song = -1; cur[2] = clampi(c, 0, sb.nsong ? sb.nsong - 1 : 0); touch(); }
@@ -295,13 +332,13 @@ static void press(int k)     /* (locked) */
     if (cap_port >= 0) { if (k == BI_B || k == BI_X) cap_port = -1; return; }
     if (k == BI_L1 || k == BI_R1) { page = wrap(page + (k == BI_R1 ? 1 : -1), PG_N); edit = setp = -1; return; }
     int *c = &cur[page], n = page == PG_ROUTES ? sb.nroute : page == PG_PATCHES ? npat : page == PG_SONGS ? sb.nsong : page == PG_PORTS ? sb.nport : page == PG_SETUPS ? nsetup : 0;
-    if (edit >= 0) { if (k == BI_UP || k == BI_DOWN) efield = wrap(efield + (k == BI_DOWN ? 1 : -1), F_COUNT); else if (k == BI_LEFT || k == BI_RIGHT || k == BI_L2 || k == BI_R2) turn(edit, efield, k == BI_LEFT ? -1 : k == BI_RIGHT ? 1 : k == BI_L2 ? -10 : 10), touch(); else if (k == BI_B || k == BI_A) edit = -1; return; }
+    if (edit >= 0) { int sl, pa; if (k == BI_UP || k == BI_DOWN) efield = wrap(efield + (k == BI_DOWN ? 1 : -1), fcount(edit)); else if (k == BI_A && fkind(edit, efield, &sl, &pa) == FK_PARAM && sb_fx_can_learn(&sb.route[edit].fx[sl], pa)) { int n = sb_fx_learn(&sb, edit, sl); char t[60]; if (n) sprintf(t, "Learned, %d notes", n), touch(); else strcpy(t, "Hold the chord down, then press A"); say(t); } else if (k == BI_LEFT || k == BI_RIGHT || k == BI_L2 || k == BI_R2) turn(edit, efield, k == BI_LEFT ? -1 : k == BI_RIGHT ? 1 : k == BI_L2 ? -10 : 10), touch(); else if (k == BI_B || k == BI_A) edit = -1; return; }
     if (page == PG_ROUTES && grid) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); if (k == BI_B) { grid = 0; return; } if (!nv) return; gx = clampi(gx, 0, nv - 1); gy = clampi(gy, 0, nv - 1);
         if (k == BI_UP) gy = wrap(gy - 1, nv); if (k == BI_DOWN) gy = wrap(gy + 1, nv); if (k == BI_LEFT) gx = wrap(gx - 1, nv); if (k == BI_RIGHT) gx = wrap(gx + 1, nv); if (k == BI_L2) gx = clampi(gx - 10, 0, nv - 1); if (k == BI_R2) gx = clampi(gx + 10, 0, nv - 1);
-        if (k != BI_A && k != BI_X) return;
+        if (k != BI_A && k != BI_X && k != BI_Y) return;
         int f, pl, a = v[gy], b = v[gx], g = grid_cell(a, b, &f, &pl); if (f < 0) { f = sb_route_add(&sb, a, b); if (f < 0) { say("64 routes is all it holds: remove one on the list"); return; } if (k == BI_X) sb.route[f].on = 0, say("New, and off: set it, then turn it on"); }
         else if (k == BI_A) for (int i = 0; i < sb.nroute; i++) { SbRoute *q = &sb.route[i]; if (q->src == a && q->dst == b && q->on == (g > 0)) turn(i, F_ON, 1); }
-        cur[0] = f; if (k == BI_X) edit = f, efield = 0; touch(); return; }
+        cur[0] = f; if (k != BI_A) edit = f, efield = k == BI_Y ? F_COUNT : 0; touch(); return; }
     if (page == PG_ROUTES && k == BI_B) { grid = 1; if (cur[0] < sb.nroute) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); for (int i = 0; i < nv; i++) { if (v[i] == sb.route[cur[0]].src) gy = i; if (v[i] == sb.route[cur[0]].dst) gx = i; } } return; }
     if (setp < 0) { if (k == BI_UP) *c = clampi(*c - 1, 0, n ? n - 1 : 0); if (k == BI_DOWN) *c = clampi(*c + 1, 0, n ? n - 1 : 0); if (k == BI_L2) *c = clampi(*c - 10, 0, n ? n - 1 : 0); if (k == BI_R2) *c = clampi(*c + 10, 0, n ? n - 1 : 0); }
     if (page == PG_ROUTES) {
@@ -346,10 +383,12 @@ int main(void)
     mlockall(MCL_CURRENT | MCL_FUTURE); SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     SDL_ShowCursor(SDL_DISABLE); win = SDL_CreateWindow("Switchboard", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1024, 768, SDL_WINDOW_SHOWN | (getenv("SW_WINDOWED") ? 0 : SDL_WINDOW_FULLSCREEN)); if (!win) return 1;
-    make_screen(1); gfx_target(fb); bi_init("SW"); bi_open_joysticks(); cap = malloc(1 << 20); wcap = malloc(1 << 18); web_hooks((WebHooks){w_ports, w_send, w_play, w_heard, w_changed}); if (getenv("SW_WEB")) web_start(atoi(getenv("SW_WEB")));
+    make_screen(1); gfx_target(fb); bi_init("SW"); bi_open_joysticks(); cap = malloc(1 << 20); wcap = malloc(1 << 18); web_hooks((WebHooks){w_ports, w_send, w_play, w_heard, w_changed});
+    { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT); if (pthread_mutex_init(&mu, &a)) pthread_mutex_init(&mu, NULL); }
     sb_init(&sb, emit, NULL); sb.patch = ask_patch; sb.prof = prof; for (int i = 0; i < SB_PORTS; i++) dev_of[i] = -1;
+    if (getenv("SW_WEB")) web_start(atoi(getenv("SW_WEB")));
     load_profiles(); { int n; char *t = (char *)slurp("switchboard.txt", &n); if (t) sb_load(&sb, t), free(t); } scan_patches(); import_all(); scan_patches(); scan_setups();
-    pthread_t th; pthread_create(&th, NULL, sender, NULL); midi_set_raw(raw, NULL); midi_start(getenv("SW_MIDI"), NULL);
+    pthread_t th, fth; pthread_create(&th, NULL, sender, NULL); pthread_create(&fth, NULL, fx_loop, NULL); midi_set_raw(raw, NULL); midi_start(getenv("SW_MIDI"), NULL);
     const char *script = getenv("SW_KEYS"), *shot = getenv("SW_SHOTS"); int fr = 0, nshot = 0, held[BI_COUNT] = {0}; Uint32 rep = 0;     /* (tests: buttons from a string, a picture at each '!') */
     for (int run = 1; run;) { Uint32 t0 = SDL_GetTicks(); SDL_Event e;
         pthread_mutex_lock(&mu); look_ports();
@@ -361,9 +400,13 @@ int main(void)
         if (setwait && SDL_GetTicks() > setwait) { setwait = 0; setask = 0; for (int i = 0; i < 128; i++) setv[i] = SB_ASK; }
         if (setp >= 0 && !setwait) { SbProfile *p = &prof[sb.port[setp].profile]; if (setask < p->nset) { uint8_t m[24]; int l = sb_setting(p, p->set[setask++].id, SB_ASK, 0, m); emit(NULL, setp, m, l); } }     /* one question a frame */
         if (atomic_exchange(&web_dirty, 0)) { char keep[SB_PORTS][24]; for (int i = 0; i < sb.nport; i++) snprintf(keep[i], 24, "%s", sb.port[i].profile >= 0 ? prof[sb.port[i].profile].name : ""); setp = -1; kb = 0; sb.nprof = 0; load_profiles(); for (int i = 0; i < sb.nport; i++) { sb.port[i].profile = -1; for (int j = 0; j < sb.nprof; j++) if (keep[i][0] && !strcmp(prof[j].name, keep[i])) sb.port[i].profile = j; } scan_patches(); cur[1] = clampi(cur[1], 0, npat ? npat - 1 : 0); }
-        draw(); if (job.port >= 0) { char t[96]; gfx_fill(40, 170, 560, 130, BAD); snprintf(t, sizeof t, "Sending to %s: %d of %d", sb.port[job.port].name, job.n, job.of); txt(60, 190, t, BG); fit(t, job.what, 500); txt(60, 220, t, BG); txt(60, 250, "Leave both plugged in and switched on.", BG); }
+        { int live = 0; for (int i = 0; i < sb.nroute; i++) live |= sb.route[i].on && sb_fx_on(&sb.route[i]); atomic_store(&fx_live, live); }
+        pthread_mutex_unlock(&mu);      /* drawing takes a while, and notes don't wait for it: at worst a word on the screen is a frame old */
+        draw(); int jp = job.port; if (jp >= 0) { char t[96]; gfx_fill(40, 170, 560, 130, BAD); snprintf(t, sizeof t, "Sending to %s: %d of %d", sb.port[jp].name, job.n, job.of); txt(60, 190, t, BG); fit(t, job.what, 500); txt(60, 220, t, BG); txt(60, 250, "Leave both plugged in and switched on.", BG); }
+        pthread_mutex_lock(&mu);
         if (script && *script && ++fr > 20 && fr % 6 == 0) { char ch = *script++; if (ch == '!') { char p[120]; snprintf(p, sizeof p, "%s%d.ppm", shot ? shot : "/tmp/s", nshot++); FILE *f = fopen(p, "wb"); fprintf(f, "P6 %d %d 255\n", W, H); for (int i = 0; i < W * H; i++) fputc(fb[i] >> 16 & 255, f), fputc(fb[i] >> 8 & 255, f), fputc(fb[i] & 255, f); fclose(f); } else if (ch == 'q') run = 0; else { const char *ks = "udlrabxyLR[]stmf"; const char *q = strchr(ks, ch); if (q) press(q - ks); } }
-        if (dirty && SDL_GetTicks() - dirty_t > 2000) save();
-        pthread_mutex_unlock(&mu); present(); Uint32 d = SDL_GetTicks() - t0; if (d < 25) SDL_Delay(25 - d); }
-    web_stop(); pthread_mutex_lock(&mu); for (int r = 0; r < sb.nroute; r++) sb_route_flush(&sb, r); if (dirty) save(); pthread_mutex_unlock(&mu); SDL_Delay(30); midi_stop(); bi_switch_close(); SDL_Quit(); return 0;
+        static char st[65536]; int sn = 0; if (dirty && SDL_GetTicks() - dirty_t > 2000) sn = sb_save(&sb, st, sizeof st), dirty = 0;
+        pthread_mutex_unlock(&mu); if (sn && (sn < 0 || !spill("switchboard.txt", st, sn))) say("Couldn't save the settings"), touch();       /* the card may be slow: not while notes wait */
+        present(); Uint32 d = SDL_GetTicks() - t0; if (d < 25) SDL_Delay(25 - d); }
+    atomic_store(&fx_stop, 1); pthread_join(fth, NULL); web_stop(); pthread_mutex_lock(&mu); for (int r = 0; r < sb.nroute; r++) sb_route_flush(&sb, r); if (dirty) save(); pthread_mutex_unlock(&mu); SDL_Delay(30); midi_stop(); bi_switch_close(); SDL_Quit(); return 0;
 }

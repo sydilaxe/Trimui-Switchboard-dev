@@ -45,5 +45,5 @@ int main(void)
     srand(1); for (int i = 0; i < 300000; i++) { uint8_t x = rand() & 1 ? rand() & 127 : rand() & 255; T += 100000; struct { int d; } z; (void)z; sb_feed(&p, &x, 1, fm, 0); *lg = 0; uint8_t m[3] = {0x80 | (rand() & 0x7f), rand() & 127, rand() & 127}; if (m[0] < 0xf0) sb_in(s, rand() % 3, m, (m[0] & 0xe0) == 0xc0 ? 2 : 3, T); } yes("300,000 random messages", 1);
     for (int i = 0; i < s->nroute; i++) sb_route_flush(s, i);
     int left = 0; for (int x = 0; x < 3; x++) for (int c = 0; c < 16; c++) for (int n = 0; n < 128; n++) left += s->held[x][c][n]; yes("and no note left hanging", !left);
-    free(s); free(t); printf(bad ? "%d FAILED\n" : "all passed\n", bad); return !!bad;
+    sb_done(s); sb_done(t); free(s); free(t); printf(bad ? "%d FAILED\n" : "all passed\n", bad); return !!bad;
 }
