@@ -8,7 +8,7 @@ package: build/switchboard
 	mkdir -p $(M)/glyph $(M)/profiles $(M)/patches $(M)/import $(M)/service
 	cp build/switchboard vendor/templates/mustardos/*.sh vendor/tools/sysinfo.sh $(M)/ && cp profiles/*.txt $(M)/profiles/ && cp glyph/switchboard.svg $(M)/glyph/
 	cp "editor/Switchboard Editor.html" $(M)/
-	for d in "nanoKONTROL Studio" "nanoKEY Studio"; do mkdir -p "$(M)/patches/$$d" "$(M)/service/$$d"; cp "presets/$$d/"*.syx "$(M)/patches/$$d/"; mv "$(M)/patches/$$d/Store all"*.syx "$(M)/service/$$d/"; done
+	cp -R presets/brick/patches presets/brick/service $(M)/
 	sed -i 's/^APP=.*/APP=switchboard/; s/^# ICON: .*/# ICON: switchboard/; s/^# GRID: .*/# GRID: Switchboard/' $(M)/launch.sh $(M)/mux_launch.sh
 	chmod +x $(M)/*.sh $(M)/switchboard && cd build/mux && zip -qr -FS ../Switchboard-mustardos.muxapp Switchboard
 build/switchboard: $(SRC) src/sb.h
