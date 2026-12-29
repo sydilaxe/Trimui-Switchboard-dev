@@ -6,7 +6,7 @@ F := -O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-unused-result
 M := build/mux/Switchboard
 package: build/switchboard
 	mkdir -p $(M)/glyph $(M)/profiles $(M)/patches $(M)/import $(M)/service
-	cp build/switchboard vendor/templates/mustardos/*.sh vendor/tools/sysinfo.sh $(M)/ && cp profiles/*.txt $(M)/profiles/ && cp vendor/templates/mustardos/glyph.svg $(M)/glyph/switchboard.svg
+	cp build/switchboard vendor/templates/mustardos/*.sh vendor/tools/sysinfo.sh $(M)/ && cp profiles/*.txt $(M)/profiles/ && cp glyph/switchboard.svg $(M)/glyph/
 	cp "editor/Switchboard Editor.html" $(M)/
 	sed -i 's/^APP=.*/APP=switchboard/; s/^# ICON: .*/# ICON: switchboard/; s/^# GRID: .*/# GRID: Switchboard/' $(M)/launch.sh $(M)/mux_launch.sh
 	chmod +x $(M)/*.sh $(M)/switchboard && cd build/mux && zip -qr -FS ../Switchboard-mustardos.muxapp Switchboard
