@@ -24,8 +24,13 @@ Manages MIDI devices from a TrimUI Brick, Hammer or Brick Pro on MustardOS: rout
 | **delay** | Echoes in time: repeats, fade, each one higher or lower |
 | **LFO** | Moves a CC, pressure or bend in time, also on synths that take it as SysEx |
 | **chance** | Drops notes, varies velocity and timing, jumps octaves |
+| **remix** | Cuts the bar up and puts it together anew, as Yamaha's RS7000 did (below) |
 
 They follow the first MIDI clock that comes in, with the bar from Start, or else *Tempo for effects*. Settings turn as it plays. They work on one-channel notes: leave them off for MPE. Ideas from [MIDIpal](https://github.com/pichenettes/midipal) by Emilie Gillet.
+
+**Remix.** X in a route's details opens it. LEFT/RIGHT is TYPE (where the bar is cut), UP/DOWN is VARIATION (normal, reverse, roll, break, pitch, 16 of each), A plays the remix, B goes back to the loop at once and in time, Y deals another one, R1 remixes only while held. What comes in is written down all the time, also while a remix plays in its place, so it works on a sequencer's loop and on live playing alike: a remix is made from what came one *Loop* ago (1 to 8 bars of 4/4), or from *the last bars, held*. After Start it listens for one loop first. X turns on what the RS7000 didn't have: backwards, stutter, shuffle, speed, jungle (TYPE: how wild), rush, and L1 for a new one every so many bars. On the RS7000, reverse and pitch worked on samples: here reverse makes notes twice as long, as it did with MIDI, and pitch transposes them (on a drum kit: other drums).
+
+The remix is a module by itself, `src/loopremix` (three files of plain C, nothing of Switchboard in them), for other apps too: see `loopremix.h`.
 
 **RK-006.** Its settings page sets every output (MIDI, clock, run-stop, gate, trigger or CV; pulses per beat; shift in ms), soft thru, routing, note sharing and control numbers. SELECT saves the whole setup as a patch, so a song can send it; the last lines load its own presets or keep the present state in one of its two user presets. CV isn't offered on outputs 5, 7 and 10, which can't do it. Written from Retrokits' manual for firmware 2.2.
 

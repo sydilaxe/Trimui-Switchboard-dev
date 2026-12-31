@@ -301,6 +301,7 @@ void sb_load(Sb *s, const char *t)
         else if (k == 4 && !strcmp(f[0], "fx") && s->nroute) { int slot = atoi(f[1]), ty = 1, v[13] = {0}; if (slot < 0 || slot >= SB_FXS) continue; for (; ty < SB_FX_COUNT; ty++) if (!strcmp(f[2], sb_fx_name(ty))) break; if (ty == SB_FX_COUNT) continue;
             char *e = f[3]; int got = 0; for (; got < 13; got++) { char *x; long y = strtol(e, &x, 10); if (x == e) break; v[got] = y < -999 ? -999 : y > 999 ? 999 : y; e = x; }
             SbFx *q = &s->route[s->nroute - 1].fx[slot]; memset(q, 0, sizeof *q); q->type = ty; for (int j = 0; j < sb_fx_params(ty); j++) q->p[j] = sb_fx_clamp(ty, j, v[j]); q->nlearn = v[6] < 0 ? 0 : v[6] > 5 ? 5 : v[6]; for (int j = 0; j < q->nlearn; j++) q->learn[j] = v[7 + j] < 0 ? 0 : v[7 + j] > 60 ? 60 : v[7 + j];
+            if (ty == SB_FX_REMIX) q->p[0] = 0, q->nlearn = 2;       /* begins with the loop */
             if (!sb_fx_ready(s, s->nroute - 1)) q->type = 0; }
         else if (k == 4 && !strcmp(f[0], "tempo")) { int b = atoi(f[1]); s->bpm = b < 20 ? 0 : b > 300 ? 300 : b; }
         else if (k == 4 && !strcmp(f[0], "song") && s->nsong < SB_SONGS) { SbSong g = {0}; int c, pc, bar; unsigned long long m; if (sscanf(f[3], "%d %d %d %llu", &c, &pc, &bar, &m) != 4) continue;

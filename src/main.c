@@ -19,6 +19,7 @@
 #include "gfx.h"
 #include "midi.h"
 #include "sb.h"
+#include "loopremix.h"
 #include "appupdate.h"
 #include "update.h"
 #include "web.h"
@@ -251,14 +252,43 @@ static void touch(void) { dirty = 1; dirty_t = SDL_GetTicks(); }
 static void lamp(int x, int y, unsigned t, int here) { uint32_t c = !here ? 0x3a4248 : SDL_GetTicks() - t < 120 && t ? ACC : GOOD; gfx_disc(x, y, 5, c); }
 static int list_top(int c, int n, int rows) { int t = c - rows / 2; if (t > n - rows) t = n - rows; return t < 0 ? 0 : t; }
 static void bar(int y, int on) { gfx_fill(12, y - 4, W - 24, 28, on ? 0x33414a : PANEL); if (on) gfx_fill(12, y - 4, 4, 28, ACC); }
+/* the remix, played with the buttons: TYPE and VARIATION as the RS7000's two knobs, REMIX, and back to the loop */
+static int rmx = -1;          /* the slot on the screen, of route `edit` */
+static LoopRemix *rmx_at(void) { return edit >= 0 && rmx >= 0 ? sb_fx_loopremix(&sb, edit, rmx) : NULL; }
+static void rmx_press(int k)
+{
+    SbFx *f = &sb.route[edit].fx[rmx]; int kinds = f->learn[SB_RX_EXTENDED] ? LR_KINDS : LR_ORIGINAL; uint64_t t = now_ns();
+    if (k == BI_A || k == BI_F1 || k == BI_R1) sb_fx_remix(&sb, edit, rmx, 1, t);          /* (R1: until it is let go) */
+    else if (k == BI_B || k == BI_F2) sb_fx_remix(&sb, edit, rmx, 0, t);
+    else if (k == BI_Y) sb_fx_remix(&sb, edit, rmx, 2, t);
+    else if (k == BI_SELECT) { sb_fx_remix(&sb, edit, rmx, 0, t); rmx = -1; touch(); }
+    else { if (k == BI_LEFT || k == BI_RIGHT) f->p[1] = wrap(f->p[1] + (k == BI_RIGHT ? 1 : -1), LR_TYPES);
+        if (k == BI_UP || k == BI_DOWN) { int v = wrap(f->p[2] * LR_VARS + f->p[3] + (k == BI_UP ? 1 : -1), kinds * LR_VARS); f->p[2] = v / LR_VARS; f->p[3] = v % LR_VARS; }
+        if (k == BI_L2 || k == BI_R2) f->p[2] = wrap(f->p[2] + (k == BI_R2 ? 1 : -1), kinds);
+        if (k == BI_X) { f->learn[SB_RX_EXTENDED] ^= 1; if (!f->learn[SB_RX_EXTENDED] && f->p[2] >= LR_ORIGINAL) f->p[2] = LR_NORMAL; }
+        if (k == BI_L1) { if (!f->learn[SB_RX_EXTENDED]) say("That is one of the extended ones: X"); else f->learn[SB_RX_EVERY] = f->learn[SB_RX_EVERY] >= 8 ? 0 : f->learn[SB_RX_EVERY] ? f->learn[SB_RX_EVERY] * 2 : 1; }
+        touch(); }
+}
+static void rmx_draw(LoopRemix *x)
+{
+    const SbFx *f = &sb.route[edit].fx[rmx]; int step, st = lr_state(x, &step), ext = f->learn[SB_RX_EXTENDED]; char t[80]; uint8_t from[16], mark[16]; lr_map(f->p[1], f->p[2], f->p[3], from, mark);
+    gfx_fill(16, 76, 296, 74, PANEL); txt(28, 84, "TYPE", DIM); txt(28 + 170, 84, "LEFT/RIGHT", DIM); sprintf(t, "%d", f->p[1] + 1); gfx_text(28, 108, t, INK, FONT_LARGE);
+    gfx_fill(328, 76, 296, 74, PANEL); txt(340, 84, "VARIATION", DIM); txt(340 + 194, 84, "UP/DOWN", DIM); snprintf(t, sizeof t, "%s %d", lr_kind_name[f->p[2]], f->p[3] + 1); gfx_text(340, 108, t, f->p[2] >= LR_ORIGINAL ? ACC : INK, FONT_LARGE);
+    for (int i = 0; i < 16; i++) { int a = 16 + i * 38, now = i == step && st != LR_LISTENING, src = st == LR_PLAYING ? from[i] : i; gfx_fill(a, 166, 36, 74, now ? INK : i % 4 ? PANEL : 0x2a343b); int h = 6 + src * 4; if (st != LR_PLAYING || mark[i] != 2) gfx_fill(a + 4, 236 - h, 28, h, st != LR_PLAYING ? DIM : mark[i] ? ACC : GOOD); sprintf(t, "%d", from[i] + 1); txt(a + 18 - gfx_text_w(t, FONT_SMALL) / 2, 246, t, mark[i] == 2 ? 0x4a555d : mark[i] ? ACC : INK); }
+    const char *say_ = st == LR_PLAYING ? "REMIX" : f->p[0] ? "REMIX, when a whole loop is in" : st == LR_READY ? "LOOP" : "Listening for a whole loop"; gfx_fill(16, 276, 608, 44, st == LR_PLAYING ? ACC : PANEL); gfx_text(28, 284, say_, st == LR_PLAYING ? BG : st == LR_READY ? GOOD : DIM, FONT_LARGE);
+    txt(28, 332, "A  remix", INK); txt(230, 332, "B  back to the loop", INK); txt(28, 356, "Y  another one", INK); txt(230, 356, "R1 held  remix till let go", INK); txt(28, 380, "L2/R2  kind", INK);
+    snprintf(t, sizeof t, "X  extended: %s", ext ? "on" : "off, as the RS7000"); txt(230, 380, t, ext ? ACC : INK); if (ext) { if (f->learn[SB_RX_EVERY]) sprintf(t, "L1  a new one every %d bar%s", f->learn[SB_RX_EVERY], f->learn[SB_RX_EVERY] > 1 ? "s" : ""); else strcpy(t, "L1  a new one by itself: no"); txt(230, 404, t, INK); }
+}
 static void draw(void)
 {
     gfx_clear(BG); int x = 16; for (int i = 0; i < PG_N; i++) { int w = gfx_text_w(pgn[i], FONT_SMALL); if (i == page) gfx_fill(x - 6, 8, w + 12, 28, ACC); txt(x, 12, pgn[i], i == page ? BG : DIM); x += w + 26; }
     int here = 0; for (int i = 0; i < sb.nport; i++) here += sb.port[i].here; char t[128], a[64], b[64]; snprintf(t, sizeof t, "%d ports", here); txt(W - 16 - gfx_text_w(t, FONT_SMALL), 12, t, here ? GOOD : DIM);
     const char *help = "";
-    if (page == PG_ROUTES && edit >= 0) { SbRoute *q = &sb.route[edit]; int all = fcount(edit), top, sl, pa; if (efield >= all) efield = all - 1; top = list_top(efield, all, 11); snprintf(t, sizeof t, "%.30s  ->  %.30s", sb.port[q->src].name, sb.port[q->dst].name); fit(a, t, 600); txt(16, 48, a, ACC);
+    LoopRemix *rx = page == PG_ROUTES ? rmx_at() : NULL;
+    if (rx) { SbRoute *q = &sb.route[edit]; snprintf(t, sizeof t, "%.30s  ->  %.30s", sb.port[q->src].name, sb.port[q->dst].name); fit(a, t, 600); txt(16, 48, a, ACC); rmx_draw(rx); help = "SELECT done   START panic"; }
+    else if (page == PG_ROUTES && edit >= 0) { SbRoute *q = &sb.route[edit]; int all = fcount(edit), top, sl, pa; if (efield >= all) efield = all - 1; top = list_top(efield, all, 11); snprintf(t, sizeof t, "%.30s  ->  %.30s", sb.port[q->src].name, sb.port[q->dst].name); fit(a, t, 600); txt(16, 48, a, ACC);
         for (int i = 0; i < 11 && top + i < all; i++) { int f = top + i, y = 80 + i * 31, k = fkind(edit, f, &sl, &pa); char nm[64]; bar(y, f == efield); fshow(edit, f, nm, a); txt(28, y, nm, k == FK_TYPE ? INK : DIM); fit(b, a, 330); txt(270, y, b, k == FK_TYPE && q->fx[sl].type ? ACC : INK); }
-        help = fkind(edit, efield, &sl, &pa) == FK_PARAM && sb_fx_can_learn(&q->fx[sl], pa) ? "LEFT/RIGHT change   hold a chord, A learns it   B back" : "LEFT/RIGHT change   L2/R2 by ten   B back"; }
+        help = fkind(edit, efield, &sl, &pa) == FK_PARAM && sb_fx_can_learn(&q->fx[sl], pa) ? "LEFT/RIGHT change   hold a chord, A learns it   B back" : "LEFT/RIGHT change   L2/R2 by ten   X remix   B back"; }
     else if (page == PG_ROUTES && grid) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); gx = clampi(gx, 0, nv ? nv - 1 : 0); gy = clampi(gy, 0, nv ? nv - 1 : 0); if (!nv) txt(28, 80, "Plug a MIDI device or hub into the top port.", INK);
         int top = list_top(gy, nv, 10), left = list_top(gx, nv, 11);
         if (nv) txt(16, 48, "FROM", DIM), txt(180, 48, "TO", DIM);
@@ -332,8 +362,10 @@ static void press(int k)     /* (locked) */
         else if (page == PG_PATCHES && c < npat) { char a[160], b[160]; mkdir("patches/_deleted", 0755); snprintf(a, sizeof a, "%s/%s/%s", pat[c].svc ? "service" : "patches", pat[c].dev, pat[c].name); snprintf(b, sizeof b, "patches/_deleted/%s", pat[c].name); say(rename(a, b) ? "Couldn't move it" : "Moved to patches/_deleted"); scan_patches(); cur[1] = clampi(c, 0, npat ? npat - 1 : 0); }
         return; }
     if (cap_port >= 0) { if (k == BI_B || k == BI_X) cap_port = -1; return; }
+    if (rmx_at()) { rmx_press(k); return; }
     if (k == BI_L1 || k == BI_R1) { page = wrap(page + (k == BI_R1 ? 1 : -1), PG_N); edit = setp = -1; return; }
     int *c = &cur[page], n = page == PG_ROUTES ? sb.nroute : page == PG_PATCHES ? npat : page == PG_SONGS ? sb.nsong : page == PG_PORTS ? sb.nport : page == PG_SETUPS ? nsetup : 0;
+    if (edit >= 0 && k == BI_X) { SbRoute *q = &sb.route[edit]; int i = 0; while (i < SB_FXS && q->fx[i].type != SB_FX_REMIX) i++; if (i == SB_FXS) { for (i = 0; i < SB_FXS && q->fx[i].type; i++) {} if (i == SB_FXS) { say("Its three effects are in use: set one to none"); return; } sb_fx_type(&sb, edit, i, SB_FX_REMIX); touch(); } rmx = i; if (!q->on) say("This route is off"); return; }
     if (edit >= 0) { int sl, pa; if (k == BI_UP || k == BI_DOWN) efield = wrap(efield + (k == BI_DOWN ? 1 : -1), fcount(edit)); else if (k == BI_A && fkind(edit, efield, &sl, &pa) == FK_PARAM && sb_fx_can_learn(&sb.route[edit].fx[sl], pa)) { int n = sb_fx_learn(&sb, edit, sl); char t[60]; if (n) sprintf(t, "Learned, %d notes", n), touch(); else strcpy(t, "Hold the chord down, then press A"); say(t); } else if (k == BI_LEFT || k == BI_RIGHT || k == BI_L2 || k == BI_R2) turn(edit, efield, k == BI_LEFT ? -1 : k == BI_RIGHT ? 1 : k == BI_L2 ? -10 : 10), touch(); else if (k == BI_B || k == BI_A) edit = -1; return; }
     if (page == PG_ROUTES && grid) { uint8_t v[SB_PORTS]; int nv = grid_ports(v); if (k == BI_B) { grid = 0; return; } if (!nv) return; gx = clampi(gx, 0, nv - 1); gy = clampi(gy, 0, nv - 1);
         if (k == BI_UP) gy = wrap(gy - 1, nv); if (k == BI_DOWN) gy = wrap(gy + 1, nv); if (k == BI_LEFT) gx = wrap(gx - 1, nv); if (k == BI_RIGHT) gx = wrap(gx + 1, nv); if (k == BI_L2) gx = clampi(gx - 10, 0, nv - 1); if (k == BI_R2) gx = clampi(gx + 10, 0, nv - 1);
@@ -395,9 +427,10 @@ int main(void)
     for (int run = 1; run;) { Uint32 t0 = SDL_GetTicks(); SDL_Event e;
         pthread_mutex_lock(&mu); look_ports();
         while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT) run = 0; else if (e.type == SDL_RENDER_TARGETS_RESET) reset = 1; else if (e.type == SDL_RENDER_DEVICE_RESET) reset = 2; else if (e.type == SDL_JOYDEVICEADDED) bi_open_joysticks();
-            BiEvent ev[8]; int n = bi_event(&e, ev, 8); for (int i = 0; i < n; i++) if (ev[i].type == BI_EV_BUTTON) { held[ev[i].button] = ev[i].down; if (!ev[i].down) continue; if (ev[i].button == BI_MENU) { if (job.port < 0) run = 0; } else if (!upd_key(ev[i].button)) press(ev[i].button), rep = t0 + 350; } }
+            BiEvent ev[8]; int n = bi_event(&e, ev, 8); for (int i = 0; i < n; i++) if (ev[i].type == BI_EV_BUTTON) { held[ev[i].button] = ev[i].down; if (!ev[i].down) { if (ev[i].button == BI_R1 && rmx_at()) sb_fx_remix(&sb, edit, rmx, 0, now_ns()); continue; } if (ev[i].button == BI_MENU) { if (job.port < 0) run = 0; } else if (!upd_key(ev[i].button)) press(ev[i].button), rep = t0 + 350; } }
         static const int rk[] = {BI_UP, BI_DOWN, BI_LEFT, BI_RIGHT, BI_L2, BI_R2}; if (t0 > rep) for (int i = 0; i < 6; i++) if (held[rk[i]]) press(rk[i]), rep = t0 + 60;
         if (cap_port >= 0 && cap_n && now_ns() - cap_t > 900000000ull) { int p = cap_port, q = sb.port[p].profile; cap_port = -1; char base[40]; time_t tt = time(NULL); struct tm m; localtime_r(&tt, &m); strftime(base, sizeof base, "Caught %m-%d %H.%M", &m); int k = store(port_dir(p), q >= 0 ? &prof[q] : NULL, base, cap, ncap); char t[60]; snprintf(t, sizeof t, k ? "Kept %d patches" : "Couldn't keep it", k); say(t); scan_patches(); }
+        if (edit < 0) rmx = -1;
         if (setp >= 0 && (sb.port[setp].profile < 0 || !sb.port[setp].here)) setp = -1;
         if (setwait && SDL_GetTicks() > setwait) { setwait = 0; setask = 0; for (int i = 0; i < 128; i++) setv[i] = SB_ASK; }
         if (setp >= 0 && !setwait) { SbProfile *p = &prof[sb.port[setp].profile]; if (setask < p->nset) { uint8_t m[24]; int l = sb_setting(p, p->set[setask++].id, SB_ASK, 0, m); emit(NULL, setp, m, l); } }     /* one question a frame */

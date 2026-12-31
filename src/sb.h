@@ -39,7 +39,7 @@ typedef struct { char name[40]; int here; SbRole role; int profile; } SbPort;   
 #define SB_FXS 3
 #define SB_FXP 6
 #define SB_SCALES 12
-enum { SB_FX_NONE, SB_FX_CHORD, SB_FX_SCALE, SB_FX_ARP, SB_FX_DELAY, SB_FX_LFO, SB_FX_CHANCE, SB_FX_COUNT };
+enum { SB_FX_NONE, SB_FX_CHORD, SB_FX_SCALE, SB_FX_ARP, SB_FX_DELAY, SB_FX_LFO, SB_FX_CHANCE, SB_FX_REMIX, SB_FX_COUNT };
 typedef struct { uint8_t type, nlearn; int8_t learn[6]; int16_t p[SB_FXP]; } SbFx;
 typedef struct {
     uint8_t on, types; uint16_t chans;    /* bit n: channel n+1 */
@@ -88,6 +88,11 @@ int  sb_fx_external(const Sb *);                            /* following a clock
 int  sb_fx_learn(Sb *, int r, int slot);  int sb_fx_can_learn(const SbFx *, int param);
 const char *sb_fx_name(int type), *sb_fx_param(int type, int i); int sb_fx_params(int type), sb_fx_clamp(int type, int i, int v);
 void sb_fx_text(const SbFx *, int param, char *out, int n);
+/* the remix keeps two settings more in learn[]: these */
+enum { SB_RX_EXTENDED, SB_RX_EVERY };
+/* the remix: 0 back to the loop, 1 play the remix, 2 another one of its kind; heard at once */
+void sb_fx_remix(Sb *, int r, int slot, int what, uint64_t t_ns);
+struct LoopRemix *sb_fx_loopremix(const Sb *, int r, int slot);     /* its state, for the screen (src/loopremix); NULL: none there */
 /* for sb.c */
 int  sb_fx_clock(Sb *, int port, uint64_t t); void sb_fx_transport(Sb *, int status), sb_fx_note(Sb *, int r, int on, int ch, int k, int vel, uint64_t t), sb_fx_flush(Sb *, int r), sb_fx_gone(Sb *, int r);
 void sb_in(Sb *, int port, const uint8_t *msg, int n, uint64_t t_ns);   /* one whole message */

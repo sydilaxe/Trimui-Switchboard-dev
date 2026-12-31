@@ -4,6 +4,7 @@
  * Time is counted in MIDI clock ticks (24 a beat) that never go back; `zero` is where the bar last began. Whatever a
  * note became is remembered with it, so letting it go ends just that, whatever has been turned since. */
 #include "sb.h"
+#include "loopremix.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,8 +17,9 @@ typedef struct {
     int last, held; uint64_t sent; double ph0; long cyc; float ra, rb;                                       /* the LFO */
 } Slot;
 typedef struct { double tick; uint64_t ns; uint32_t seq; uint8_t route, slot, on, ch, note, vel; } Ev;
-struct SbFxState { Slot s[SB_FXS]; uint8_t cnt[16][128]; int ch, ons; uint64_t ont; };
-struct SbFxClock { Ev ev[EVS]; int nev; uint32_t seq; double base, zero; uint64_t tb, last; double per; int ext, port, arm; uint32_t rnd; };
+typedef struct { LoopRemix x; Sb *s; struct SbFxState *f; int slot; uint64_t t; } Rmx;       /* the remix: src/loopremix does it, this is where it sits */
+struct SbFxState { Rmx *x[SB_FXS]; Slot s[SB_FXS]; uint8_t cnt[16][128]; int ch, ons; uint64_t ont; };
+struct SbFxClock { Ev ev[EVS]; int nev; uint32_t seq; double base, zero; uint64_t tb, last; double per; int ext, port, arm, halt; uint32_t rnd; };
 
 const char *const sb_scale_name[SB_SCALES] = {"major", "minor", "harmonic minor", "dorian", "phrygian", "lydian", "mixolydian", "major pentatonic", "minor pentatonic", "blues", "whole tone", "hirajoshi"};
 static const uint16_t SC[SB_SCALES] = {0xab5, 0x5ad, 0x9ad, 0x6ad, 0x5ab, 0xad5, 0x6b5, 0x295, 0x4a9, 0x4e9, 0x555, 0x18d};      /* bit n: n semitones above the root */
@@ -29,8 +31,8 @@ static const int RT[NRATE] = {3, 4, 6, 8, 9, 12, 16, 18, 24, 36, 48, 96, 192, 38
 static const char *const CN[NCH] = {"major", "minor", "major 7", "minor 7", "7", "sus 2", "sus 4", "add 9", "fifths", "octave", "in key, 3 notes", "in key, 4 notes", "learned"};
 static const int8_t CT[10][4] = {{0, 4, 7, -1}, {0, 3, 7, -1}, {0, 4, 7, 11}, {0, 3, 7, 10}, {0, 4, 7, 10}, {0, 2, 7, -1}, {0, 5, 7, -1}, {0, 4, 7, 14}, {0, 7, 12, -1}, {0, 12, -1, -1}};
 static const char *const VOICE[3] = {"close", "open", "wide"}, *const ORDER[6] = {"up", "down", "up and down", "as played", "random", "all at once"}, *const WAVE[7] = {"sine", "triangle", "rising", "falling", "square", "random steps", "random glide"},
-    *const RUNS[3] = {"always", "while keys are down", "always, each key restarts"}, *const OTHER[2] = {"move to the nearest", "leave out"}, *const NY[2] = {"no", "yes"};
-enum { T_NUM, T_PCT, T_MS, T_KEY, T_SCALE, T_RATE, T_CHORD, T_VOICE, T_ORDER, T_WAVE, T_RUNS, T_OTHER, T_NY, T_CTL, T_STEPS, T_SEMI };
+    *const RUNS[3] = {"always", "while keys are down", "always, each key restarts"}, *const OTHER[2] = {"move to the nearest", "leave out"}, *const NY[2] = {"no", "yes"}, *const PLAYS[2] = {"the loop", "the remix"}, *const BARS[4] = {"1 bar", "2 bars", "4 bars", "8 bars"}, *const TAKES[2] = {"what goes on coming in", "the last bars, held"};
+enum { T_NUM, T_PCT, T_MS, T_KEY, T_SCALE, T_RATE, T_CHORD, T_VOICE, T_ORDER, T_WAVE, T_RUNS, T_OTHER, T_NY, T_CTL, T_STEPS, T_SEMI, T_PLAYS, T_ONE, T_KIND, T_BARS, T_TAKES };
 static const struct { const char *name; int n; struct { const char *name; int16_t lo, hi, def; uint8_t fmt; } p[SB_FXP]; } FX[SB_FX_COUNT] = {
     [SB_FX_NONE] = {"none", 0, {{0}}},
     [SB_FX_CHORD] = {"chord", 5, {{"Chord", 0, NCH - 1, 1, T_CHORD}, {"Key", 0, 11, 0, T_KEY}, {"Scale", 0, SB_SCALES - 1, 0, T_SCALE}, {"Voicing", 0, 2, 0, T_VOICE}, {"Strum", 0, 120, 0, T_MS}}},
@@ -39,6 +41,7 @@ static const struct { const char *name; int n; struct { const char *name; int16_
     [SB_FX_DELAY] = {"delay", 5, {{"Time", 0, 11, 7, T_RATE}, {"Repeats", 1, 8, 3, T_NUM}, {"Fade to", 10, 100, 70, T_PCT}, {"Each one higher by", -24, 24, 0, T_SEMI}, {"Played note too", 0, 1, 1, T_NY}}},
     [SB_FX_LFO] = {"LFO", 6, {{"Moves", 0, SB_SRC_BEND, 74, T_CTL}, {"Shape", 0, 6, 0, T_WAVE}, {"Rate", 0, NRATE - 1, 11, T_RATE}, {"Lowest", 0, 127, 20, T_NUM}, {"Highest", 0, 127, 100, T_NUM}, {"Runs", 0, 2, 0, T_RUNS}}},
     [SB_FX_CHANCE] = {"chance", 4, {{"Notes that play", 0, 100, 80, T_PCT}, {"Velocity varies by", 0, 100, 20, T_PCT}, {"Late by up to", 0, 100, 0, T_MS}, {"Octave jumps", 0, 100, 0, T_PCT}}},
+    [SB_FX_REMIX] = {"remix", 6, {{"Plays", 0, 1, 0, T_PLAYS}, {"Type", 0, LR_TYPES - 1, 1, T_ONE}, {"Kind", 0, LR_KINDS - 1, 0, T_KIND}, {"Variation", 0, LR_VARS - 1, 1, T_ONE}, {"Loop", 0, 3, 0, T_BARS}, {"Made from", 0, 1, 0, T_TAKES}}},
 };
 const char *sb_fx_name(int t) { return t >= 0 && t < SB_FX_COUNT ? FX[t].name : "?"; }
 int sb_fx_params(int t) { return t >= 0 && t < SB_FX_COUNT ? FX[t].n : 0; }
@@ -48,7 +51,7 @@ void sb_fx_text(const SbFx *f, int i, char *o, int n)
     int v = f->p[i], k = FX[f->type].p[i].fmt;
 #define L(a) snprintf(o, n, "%s", (a)[v])
     switch (k) { case T_PCT: snprintf(o, n, "%d%%", v); break; case T_MS: snprintf(o, n, v ? "%d ms" : "none", v); break; case T_KEY: L(KEYN); break; case T_SCALE: L(sb_scale_name); break; case T_RATE: L(RN); break;
-    case T_CHORD: if (v == NCH - 1 && !f->nlearn) snprintf(o, n, "learned: none yet"); else L(CN); break; case T_VOICE: L(VOICE); break; case T_ORDER: L(ORDER); break; case T_WAVE: L(WAVE); break; case T_RUNS: L(RUNS); break; case T_OTHER: L(OTHER); break; case T_NY: L(NY); break;
+    case T_CHORD: if (v == NCH - 1 && !f->nlearn) snprintf(o, n, "learned: none yet"); else L(CN); break; case T_VOICE: L(VOICE); break; case T_ORDER: L(ORDER); break; case T_WAVE: L(WAVE); break; case T_RUNS: L(RUNS); break; case T_OTHER: L(OTHER); break; case T_NY: L(NY); break; case T_PLAYS: L(PLAYS); break; case T_KIND: L(lr_kind_name); break; case T_BARS: L(BARS); break; case T_TAKES: L(TAKES); break; case T_ONE: snprintf(o, n, "%d", v + 1); break;
     case T_CTL: if (v == SB_SRC_AT) snprintf(o, n, "pressure"); else if (v == SB_SRC_BEND) snprintf(o, n, "bend"); else snprintf(o, n, "CC %d", v); break;
     case T_STEPS: if (v) snprintf(o, n, "%+d scale step%s", v, v == 1 || v == -1 ? "" : "s"); else snprintf(o, n, "none"); break; case T_SEMI: snprintf(o, n, v ? "%+d semitones" : "no", v); break; default: snprintf(o, n, "%d", v); }
 #undef L
@@ -77,13 +80,14 @@ int sb_fx_clock(Sb *s, int port, uint64_t t)
     if (c->ext && c->port != port) return 0;
     if (!c->ext) { c->ext = 1; c->port = port; c->base = ceil(p); }
     else { double d = (double)(t - c->last); c->base += 1; if (d > 4e6 && d < 2e8) c->per = c->per > 1.5 * d || c->per < .6 * d ? d : c->per + .2 * (d - c->per); }
-    c->tb = c->last = t; if (c->arm) { c->arm = 0; c->zero = c->base; for (int r = 0; r < s->nroute; r++) if (s->fs[r]) for (int i = 0; i < SB_FXS; i++) { Slot *q = &s->fs[r]->s[i]; q->org = c->zero; q->step = -1; q->idx = 0; } }
+    c->tb = c->last = t; if (c->arm) { c->arm = 0; c->zero = c->base; for (int r = 0; r < s->nroute; r++) if (s->fs[r]) for (int i = 0; i < SB_FXS; i++) { Slot *q = &s->fs[r]->s[i]; q->org = c->zero; q->step = -1; q->idx = 0; if (s->fs[r]->x[i]) lr_start(&s->fs[r]->x[i]->x, c->zero); } }
     return 1;
 }
 void sb_fx_transport(Sb *s, int what)
 {
     struct SbFxClock *c = clk(s); if (!c) return;
     if (what == 0xfa) c->arm = 1;
+    c->halt = what == 0xfc;
     if (what == 0xfc) for (int r = 0; r < s->nroute; r++) if (s->fs[r]) for (int i = 0; i < SB_FXS; i++) if (s->route[r].fx[i].type == SB_FX_ARP && !s->fs[r]->s[i].phys) s->fs[r]->s[i].na = 0;      /* a latched one stops too */
 }
 /* ---------------------------------------------------------------- notes out */
@@ -119,6 +123,7 @@ static void note(Sb *s, int r, int slot, int on, int ch, int k, int vel, uint64_
     SbFx *f = &s->route[r].fx[slot]; Slot *q = &s->fs[r]->s[slot]; const int16_t *p = f->p;
     switch (f->type) {
     case SB_FX_NONE: break;
+    case SB_FX_REMIX: { Rmx *m = s->fs[r]->x[slot]; if (!m) break; m->t = t; lr_note(&m->x, on, ch, k, vel, pos_at(s, t)); return; }
     case SB_FX_LFO: if (on) { if (p[5] == 2 || (p[5] == 1 && !q->held)) q->ph0 = pos_at(s, t), q->cyc = -1; q->held++; } else if (q->held) q->held--; break;
     case SB_FX_ARP:
         if (on) {
@@ -201,6 +206,24 @@ static void lfo(Sb *s, int r, int i, double at, uint64_t t)
     else { uint8_t y[24]; int k = sb_control(s, s->port[g->dst].profile, ch, p[0], val, y); if (k) { if (t - q->sent < 30000000ull) return; memcpy(m, y, k); n = k; } }     /* a synth that takes it as SysEx: fewer */
     q->last = val; q->sent = t; s->emit(s->ud, g->dst, m, n);
 }
+static void rx_out(void *ud, int on, int ch, int k, int vel)
+{
+    Rmx *m = ud; int r = 0; while (r < SB_ROUTES && m->s->fs[r] != m->f) r++;       /* (routes move up when one is removed) */
+    if (r < m->s->nroute) note(m->s, r, m->slot + 1, on, ch, k, on ? vel : 64, m->t);
+}
+static void remix(Sb *s, int r, int i, double at, uint64_t t)
+{
+    Rmx *m = s->fs[r]->x[i]; if (!m) return; int16_t *p = s->route[r].fx[i].p; LrSet *q = &m->x.set; m->t = t;
+    q->play = p[0]; q->type = p[1]; q->kind = p[2]; q->var = p[3]; q->bars = 1 << p[4]; q->hold = p[5]; q->extended = s->route[r].fx[i].learn[SB_RX_EXTENDED] > 0; q->every = s->route[r].fx[i].learn[SB_RX_EVERY];
+    lr_zero(&m->x, s->fc->zero); lr_halt(&m->x, s->fc->halt); lr_run(&m->x, at); p[1] = q->type; p[2] = q->kind; p[3] = q->var;      /* (it may deal new ones by itself) */
+}
+void sb_fx_remix(Sb *s, int r, int slot, int what, uint64_t t)
+{
+    if (r < 0 || r >= s->nroute || !clk(s) || !s->fs[r] || !s->fs[r]->x[slot] || s->route[r].fx[slot].type != SB_FX_REMIX) return;
+    int16_t *p = s->route[r].fx[slot].p; if (what == 2) { int a = p[1], b = p[3]; do p[1] = (int)(rnd(s->fc) * LR_TYPES), p[3] = (int)(rnd(s->fc) * LR_VARS); while (p[1] == a && p[3] == b); }
+    p[0] = what > 0; sb_fx_run(s, t);
+}
+struct LoopRemix *sb_fx_loopremix(const Sb *s, int r, int slot) { return r >= 0 && r < s->nroute && s->fs[r] && s->fs[r]->x[slot] && s->route[r].fx[slot].type == SB_FX_REMIX ? &s->fs[r]->x[slot]->x : NULL; }
 void sb_fx_run(Sb *s, uint64_t t)
 {
     struct SbFxClock *c = s->fc; if (!c) return; double at = pos_at(s, t); if (!c->ext) c->base = at, c->tb = t, c->per = inner(s);      /* (so that a tempo turned is heard from here on) */
@@ -212,7 +235,7 @@ void sb_fx_run(Sb *s, uint64_t t)
             if (b < 0) break;
             Ev e = c->ev[b]; c->ev[b] = c->ev[--c->nev]; if (e.route < s->nroute && s->fs[e.route]) note(s, e.route, e.slot, e.on, e.ch, e.note, e.vel, t);
         }
-        if (!pass) for (int r = 0; r < s->nroute; r++) if (s->route[r].on && s->fs[r]) for (int i = 0; i < SB_FXS && s->route[r].on; i++) { if (s->route[r].fx[i].type == SB_FX_ARP) arp(s, r, i, at, t); else if (s->route[r].fx[i].type == SB_FX_LFO) lfo(s, r, i, at, t); }
+        if (!pass) for (int r = 0; r < s->nroute; r++) if (s->route[r].on && s->fs[r]) for (int i = 0; i < SB_FXS && s->route[r].on; i++) { if (s->route[r].fx[i].type == SB_FX_ARP) arp(s, r, i, at, t); else if (s->route[r].fx[i].type == SB_FX_LFO) lfo(s, r, i, at, t); else if (s->route[r].fx[i].type == SB_FX_REMIX) remix(s, r, i, at, t); }
     }
 }
 /* ---------------------------------------------------------------- set up, and let go */
@@ -222,18 +245,19 @@ void sb_fx_flush(Sb *s, int r)
     if (s->fc) for (int i = 0; i < s->fc->nev;) { if (s->fc->ev[i].route == r) s->fc->ev[i] = s->fc->ev[--s->fc->nev]; else i++; }
     for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) { int n = f->cnt[c][k]; uint8_t *h = &s->held[q->dst][c][k]; if (!n) continue; f->cnt[c][k] = 0; if (*h <= n) { *h = 0; uint8_t m[3] = {0x80 | c, k, 64}; s->emit(s->ud, q->dst, m, 3); } else *h -= n; }
     for (int i = 0; i < SB_FXS; i++) if (q->fx[i].type == SB_FX_LFO && q->fx[i].p[0] == SB_SRC_BEND && f->s[i].last >= 0) { uint8_t m[3] = {0xe0 | (q->chan >= 0 ? q->chan : f->ch), 0, 64}; s->emit(s->ud, q->dst, m, 3); }
-    memset(f, 0, sizeof *f); for (int i = 0; i < SB_FXS; i++) f->s[i].last = -1, f->s[i].cyc = -1;
+    memset(f->s, 0, sizeof f->s); memset(f->cnt, 0, sizeof f->cnt); f->ch = f->ons = 0; f->ont = 0; for (int i = 0; i < SB_FXS; i++) { f->s[i].last = -1, f->s[i].cyc = -1; if (f->x[i]) lr_clear(&f->x[i]->x, 1); }
 }
 int sb_fx_ready(Sb *s, int r)      /* room for what its effects remember; 0: none left */
 {
     if (!sb_fx_on(&s->route[r])) return 1;
     if (!clk(s)) return 0;
     if (!s->fs[r]) { s->fs[r] = calloc(1, sizeof *s->fs[r]); if (!s->fs[r]) return 0; for (int i = 0; i < SB_FXS; i++) s->fs[r]->s[i].last = -1, s->fs[r]->s[i].cyc = -1; }
+    for (int i = 0; i < SB_FXS; i++) if (s->route[r].fx[i].type == SB_FX_REMIX && !s->fs[r]->x[i]) { Rmx *m = calloc(1, sizeof *m); if (!m) return 0; m->s = s; m->f = s->fs[r]; m->slot = i; lr_init(&m->x, rx_out, m); s->fs[r]->x[i] = m; }
     return 1;
 }
 void sb_fx_type(Sb *s, int r, int slot, int type)
 {
-    sb_route_flush(s, r); SbFx *f = &s->route[r].fx[slot]; memset(f, 0, sizeof *f); f->type = type; for (int i = 0; i < FX[type].n; i++) f->p[i] = FX[type].p[i].def;
+    sb_route_flush(s, r); SbFx *f = &s->route[r].fx[slot]; memset(f, 0, sizeof *f); f->type = type; for (int i = 0; i < FX[type].n; i++) f->p[i] = FX[type].p[i].def; if (type == SB_FX_REMIX) f->nlearn = 2;
     if (!sb_fx_ready(s, r)) f->type = 0;
 }
 void sb_fx_gone(Sb *s, int r)      /* route r is being taken out (already flushed), those after it move up */
@@ -248,4 +272,4 @@ int sb_fx_learn(Sb *s, int r, int slot)      /* the chord held at the route's Fr
     if (!n) return 0; memcpy(f->learn, l, sizeof l); f->nlearn = n; f->p[0] = NCH - 1; return n + 1;
 }
 int sb_fx_can_learn(const SbFx *f, int param) { return f->type == SB_FX_CHORD && param == 0; }
-void sb_done(Sb *s) { for (int r = 0; r < SB_ROUTES; r++) free(s->fs[r]), s->fs[r] = NULL; free(s->fc); s->fc = NULL; }
+void sb_done(Sb *s) { for (int r = 0; r < SB_ROUTES; r++) { if (s->fs[r]) for (int i = 0; i < SB_FXS; i++) free(s->fs[r]->x[i]); free(s->fs[r]); s->fs[r] = NULL; } free(s->fc); s->fc = NULL; }
